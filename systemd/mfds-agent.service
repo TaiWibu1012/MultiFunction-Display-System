@@ -1,0 +1,44 @@
+[Unit]
+Description=MFDS Edge Device & Sync Agent
+Documentation=https://github.com/mfds/MultiFunction-Display-System
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+User=mfds-agent
+Group=mfds
+SupplementaryGroups=mfds
+UMask=0002
+RuntimeDirectory=mfds
+RuntimeDirectoryMode=0775
+Environment=MFDS_DATA_DIR=/var/lib/mfds
+Environment=MFDS_STATE_DIR=/run/mfds
+ExecStart=/usr/bin/mfds-agent
+
+WatchdogSec=15s
+Restart=always
+RestartSec=2
+
+# Security hardening
+ProtectSystem=strict
+ReadWritePaths=-/data/mfds -/var/lib/mfds -/run/mfds
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mfds-agent
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,32 @@
+# ==============================================================================
+# kas configuration: MFDS Commercial OTA (RAUC A/B + U-Boot + RO SquashFS)
+# Usage: kas build kas/mfds-rauc.yml
+# ==============================================================================
+header:
+  version: 14
+  includes:
+    - mfds-rpi4-64.yml
+
+local_conf_header:
+  rauc-ab-ota: |
+    # Enable RAUC A/B OTA update framework
+    DISTRO_FEATURES:append = " rauc"
+
+    # Use U-Boot for A/B slot selection and automatic bootcount rollback
+    RPI_USE_U_BOOT = "1"
+    PREFERRED_PROVIDER_u-boot-fw-utils = "libubootenv"
+    IMAGE_BOOT_FILES:append = " boot.scr overlays/mfds-kiosk-overlay.dtbo;overlays/mfds-kiosk-overlay.dtbo"
+
+    # Read-Only SquashFS rootfs + WIC dual-slot image with /data ext4 partition
+    EXTRA_IMAGE_FEATURES:append = " read-only-rootfs"
+    IMAGE_FSTYPES = "squashfs wic.bz2 wic.bmap"
+    WKS_FILE = "mfds-ab.wks.in"
+    WKS_FILE_DEPENDS:append = " rpi-u-boot-scr mfds-kiosk-overlay"
+
+    # Persistent /data partition mountpoint (mmcblk0p4)
+    MFDS_DATA_PARTITION = "/dev/mmcblk0p4"
+
+    # RAUC signing credentials (override via environment or CI secrets in production)
+    # RAUC_KEY_FILE = "${TOPDIR}/../keys/development-1.key.pem"
+    # RAUC_CERT_FILE = "${TOPDIR}/../keys/development-1.cert.pem"
+    # RAUC_KEYRING_FILE = "${TOPDIR}/../keys/ca.cert.pem"

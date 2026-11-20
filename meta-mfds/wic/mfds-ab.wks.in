@@ -1,0 +1,16 @@
+# ==============================================================================
+# MFDS Dual-Slot A/B Partition Layout for Raspberry Pi 4 (SD / eMMC)
+#
+# Partition Table (MBR / msdos for BCM2711 BootROM compatibility):
+#   p1 (/boot)   : FAT32  128 MiB — RPi firmware, U-Boot, kernel, DTBs/DTBOs
+#   p2 (rootfs_A): SquashFS (RO)  1024 MiB — Primary OS Slot A
+#   p3 (rootfs_B): SquashFS (RO)  1024 MiB — Secondary OS Slot B (OTA target)
+#   p4 (/data)   : ext4 (RW)       512 MiB — Persistent app cache, logs, RAUC state
+# ==============================================================================
+
+part /boot --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot --active --align 4096 --fixed-size 128M
+part / --source rootfs --ondisk mmcblk0 --fstype=squashfs --label rootfs_A --align 4096 --fixed-size 1024M
+part --source rootfs --ondisk mmcblk0 --fstype=squashfs --label rootfs_B --align 4096 --fixed-size 1024M
+part /data --ondisk mmcblk0 --fstype=ext4 --label data --align 4096 --fixed-size 512M --fsoptions="defaults,noatime,nodev,nosuid"
+
+bootloader --ptable msdos

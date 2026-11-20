@@ -1,0 +1,1 @@
+SUBSYSTEM=="platform", KERNEL=="mfds_ctrl", RUN+="/bin/chgrp -R mfds /sys/devices/platform/mfds_ctrl", RUN+="/bin/chmod 0664 /sys/devices/platform/mfds_ctrl/screen_power /sys/devices/platform/mfds_ctrl/led_state /sys/devices/platform/mfds_ctrl/heartbeat"

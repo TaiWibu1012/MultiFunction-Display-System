@@ -1,0 +1,100 @@
+name: MFDS CI Pipeline
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-and-contracts:
+    name: Shell Lint, Schema & Yocto YAML Contracts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell script syntax (bash -n)
+        run: |
+          for script in scripts/*.sh; do
+            echo "Checking syntax: $script"
+            bash -n "$script"
+          done
+
+      - name: Run ShellCheck on scripts
+        run: |
+          shellcheck -S warning scripts/*.sh
+
+      - name: Install Python validation dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install jsonschema pyyaml
+
+      - name: Validate docs/data_sample.json against docs/data_schema.json
+        run: |
+          python3 - <<'EOF'
+          import json
+          import jsonschema
+
+          with open("docs/data_schema.json", "r", encoding="utf-8") as f:
+              schema = json.load(f)
+          with open("docs/data_sample.json", "r", encoding="utf-8") as f:
+              sample = json.load(f)
+
+          jsonschema.validate(instance=sample, schema=schema)
+          print("[PASS] docs/data_sample.json conforms to docs/data_schema.json")
+          EOF
+
+      - name: Validate kas YAML configurations
+        run: |
+          python3 - <<'EOF'
+          import glob
+          import yaml
+
+          files = sorted(glob.glob("kas/*.yml") + glob.glob("kas/*.yaml"))
+          assert files, "No kas YAML files found"
+          for path in files:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = yaml.safe_load(f)
+              assert isinstance(data, dict) and "header" in data, f"Invalid kas file: {path}"
+              print(f"[PASS] Valid kas YAML: {path}")
+          EOF
+
+  atomic-ipc-test:
+    name: Atomic IPC Resilience Test (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install jsonschema
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install jsonschema
+
+      - name: Run Atomic IPC unit tests
+        run: python3 tests/test_atomic_ipc.py
+
+  host-unit-tests:
+    name: Host C++ / Qt6 Unit Tests (CTest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build toolchain and Qt6 base
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            g++ \
+            qt6-base-dev
+
+      - name: Configure and build host unit tests
+        run: |
+          cmake -B build-tests -S tests -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-tests --parallel
+
+      - name: Run CTest suite
+        run: ctest --test-dir build-tests --output-on-failure

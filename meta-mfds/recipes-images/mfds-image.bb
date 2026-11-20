@@ -1,0 +1,54 @@
+SUMMARY = "MFDS Commercial Edge Kiosk Image (Read-Only SquashFS + RAUC A/B + Qt6 EGLFS)"
+DESCRIPTION = "Minimal production Linux image for Raspberry Pi 4 / CM4 running MFDS Kiosk with Read-Only SquashFS rootfs, RAUC A/B OTA updates, systemd hardware watchdog, and Qt 6.8 EGLFS KMS/DRM."
+LICENSE = "MIT"
+
+inherit core-image
+
+IMAGE_FEATURES += " \
+    read-only-rootfs \
+    splash \
+    ssh-server-dropbear \
+"
+
+IMAGE_FSTYPES = "squashfs wic.bz2 wic.bmap"
+
+IMAGE_INSTALL += " \
+    packagegroup-core-boot \
+    kernel-modules \
+    linux-firmware-rpidistro-bcm43455 \
+    mfds-ctrl \
+    mfds-kiosk-overlay \
+    mfds-agent \
+    mfds-ui \
+    qtbase \
+    qtbase-plugins \
+    qtdeclarative \
+    qtdeclarative-qmlplugins \
+    mesa \
+    libdrm \
+    libinput \
+    rauc \
+    libubootenv-bin \
+    chrony \
+    networkmanager \
+    networkmanager-nmcli \
+    ca-certificates \
+    e2fsprogs-resize2fs \
+    util-linux-mount \
+"
+
+# Ensure /data mountpoint exists in the read-only SquashFS rootfs, mount LABEL=data,
+# and symlink /var/lib/mfds -> /data/mfds to avoid bind-mount races with systemd-tmpfiles
+mfds_prepare_data_mount() {
+    install -d ${IMAGE_ROOTFS}/data
+    install -d ${IMAGE_ROOTFS}/var/lib
+    rm -rf ${IMAGE_ROOTFS}/var/lib/mfds
+    ln -snf /data/mfds ${IMAGE_ROOTFS}/var/lib/mfds
+    if ! grep -q "LABEL=data" ${IMAGE_ROOTFS}${sysconfdir}/fstab; then
+        echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,nofail  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
+    fi
+}
+
+ROOTFS_POSTPROCESS_COMMAND += "mfds_prepare_data_mount; "
+
+IMAGE_LINGUAS = "en-us"

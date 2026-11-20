@@ -1,0 +1,74 @@
+# ==============================================================================
+# kas configuration: MFDS Raspberry Pi 4 (64-bit) — Yocto Scarthgap LTS (5.0)
+# Usage: kas build kas/mfds-rpi4-64.yml
+# ==============================================================================
+header:
+  version: 14
+
+machine: raspberrypi4-64
+distro: mfds-distro
+target:
+  - mfds-image
+
+repos:
+  meta-mfds:
+    path: meta-mfds
+
+  poky:
+    url: https://git.yoctoproject.org/poky
+    branch: scarthgap
+    commit: 5b6f390264e3230f3d230607119516368995a7e6
+    layers:
+      meta:
+      meta-poky:
+      meta-yocto-bsp:
+
+  meta-openembedded:
+    url: https://github.com/openembedded/meta-openembedded.git
+    branch: scarthgap
+    commit: 360040c21593855d599b2a19015984312315a560
+    layers:
+      meta-oe:
+      meta-networking:
+      meta-python:
+      meta-multimedia:
+
+  meta-raspberrypi:
+    url: https://github.com/agherzan/meta-raspberrypi.git
+    branch: scarthgap
+    commit: 6df7e028a2b7b2d8cab0745dc0ed2eebc3742a17
+
+  meta-qt6:
+    url: https://code.qt.io/yocto/meta-qt6.git
+    branch: 6.8
+    commit: 9171654d75b563a8d8e63a970360a3f952718924
+
+  meta-rauc:
+    url: https://github.com/rauc/meta-rauc.git
+    branch: scarthgap
+    commit: 6f8c08d86b68191e234942a21872503e6d687d34
+
+bblayers_conf_header:
+  standard: |
+    POKY_BBLAYERS_CONF_VERSION = "2"
+    BBPATH = "${TOPDIR}"
+    BBFILES ?= ""
+
+local_conf_header:
+  base: |
+    CONF_VERSION = "2"
+    PACKAGE_CLASSES = "package_ipk"
+    INHERIT += "rm_work"
+    LICENSE_FLAGS_ACCEPTED = "synaptics-killswitch commercial"
+
+  rpi4-hardware: |
+    ENABLE_UART = "1"
+    GPU_MEM = "128"
+    DISABLE_SPLASH = "1"
+    DISABLE_RPI_BOOT_LOGO = "1"
+    VC4DTBO = "vc4-kms-v3d"
+    RPI_EXTRA_CONFIG = "\n# MFDS Kiosk Hardware Overlay\ndtoverlay=mfds-kiosk-overlay\ndtparam=watchdog=on\n"
+    KERNEL_MODULE_AUTOLOAD:append = " mfds_ctrl"
+
+  mfds-sources: |
+    MFDS_REPO_DIR ?= "${TOPDIR}/.."

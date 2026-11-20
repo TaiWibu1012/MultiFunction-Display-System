@@ -1,0 +1,37 @@
+[Unit]
+Description=Multi-Function Display System (MFDS) Presentation UI (Qt 6.8 EGLFS)
+After=systemd-udev-settle.service mfds-agent.service
+Wants=mfds-agent.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+User=mfds-ui
+Group=mfds
+SupplementaryGroups=video render input
+Environment="QT_QPA_PLATFORM=eglfs"
+Environment="QT_QPA_EGLFS_FORCE888=1"
+Environment="QT_QPA_EGLFS_KMS_CONFIG=/etc/qt6/eglfs_kms.json"
+Environment="MFDS_DATA_DIR=/var/lib/mfds"
+Environment="MFDS_STATE_DIR=/run/mfds"
+ExecStart=/usr/bin/mfds-ui
+WatchdogSec=15s
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+# Privilege separation & OS-level sandbox hardening (pure unprivileged presentation process)
+PrivateNetwork=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadOnlyPaths=-/data/mfds -/var/lib/mfds -/run/mfds
+
+[Install]
+WantedBy=multi-user.target
