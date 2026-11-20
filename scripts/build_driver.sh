@@ -1,21 +1,24 @@
 #!/bin/bash
 # ==============================================================================
 # Script: build_driver.sh
-# Purpose: Cross-compile MFDS Kiosk Driver & Device Tree Overlay (ARM64)
+# Purpose: Cross-compile MFDS Kernel Platform Driver & Device Tree Overlay (ARM64)
+# Usage:
+#   ./scripts/build_driver.sh
+#   SDK_ENV=/path/to/environment-setup ./scripts/build_driver.sh
 # ==============================================================================
 
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SDK_ENV="/opt/poky/5.0.19-pi4-64/environment-setup-cortexa72-poky-linux"
+SDK_ENV="${SDK_ENV:-/opt/poky/5.0.19-pi4-64/environment-setup-cortexa72-poky-linux}"
 DRIVER_DIR="$PROJECT_ROOT/src/driver"
 
 echo "=========================================================="
 echo " Building MFDS Kiosk Driver & Device Tree Overlay "
 echo "=========================================================="
 
-if [ -f "$SDK_ENV" ]; then
+if [ -z "${OECORE_TARGET_SYSROOT:-}" ] && [ -f "$SDK_ENV" ]; then
     echo "[INFO] Sourcing Yocto SDK environment: $SDK_ENV"
     # shellcheck disable=SC1090
     source "$SDK_ENV"

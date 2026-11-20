@@ -76,3 +76,12 @@ tmp/
 *.log
 *.bak
 *.tmp
+
+# Large Binary Academic Documents (kept safely locally in docs/academic/)
+docs/academic/*.docx
+
+# Signed OTA Bundles
+*.raucb
+
+# Local AI Agent Symlink
+.agent
