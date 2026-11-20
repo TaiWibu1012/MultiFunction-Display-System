@@ -1,143 +1,168 @@
 /**
  * @file test_watchdog_supervisor.cpp
- * @brief Integration and Concurrency Test for WatchdogSupervisor logic
+ * @brief Real Integration & Concurrency Test for src/ui/SystemdNotifier watchdog gate.
  *
- * Verifies:
- * 1. DEF-01: Static data does not starve Watchdog keepalive. Periodic health pulse
- *    maintains 0 missed cycles indefinitely.
- * 2. DEF-02: Static UI / DPMS does not starve Watchdog keepalive when GUI pulse is active.
- * 3. DEF-03: Multi-threaded feedRenderHeartbeat + feedDataHeartbeat + ping operations
- *    execute concurrently with zero data races.
- * 4. Stalled subsystem detection: Halts keepalive when either render or data stalls for >= 2 cycles.
+ * Compiles and exercises the production src/ui/SystemdNotifier class against a real
+ * bound AF_UNIX SOCK_DGRAM socket (NOTIFY_SOCKET):
+ * 1. Static data keepalive (100 cycles): WATCHDOG=1 datagrams arrive, 0 missed cycles.
+ * 2. Subsystem stall detection: Halts WATCHDOG=1 datagrams after >= 2 missed cycles.
+ * 3. READY=1 / STOPPING=1 lifecycle datagrams.
+ * 4. Multi-threaded concurrency safety (render + data + ping threads, 1000 cycles).
  */
 
-#include <iostream>
+#include "SystemdNotifier.hpp"
+
+#include <QCoreApplication>
+
 #include <atomic>
-#include <thread>
-#include <vector>
-#include <cassert>
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <thread>
+#include <unistd.h>
 
-class MockWatchdogSupervisor {
-public:
-    static constexpr int MAX_ALLOWED_MISSED_CYCLES = 2;
+#define REQUIRE(cond)                                                                              \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " failed: " #cond << "\n";    \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (0)
 
-    MockWatchdogSupervisor()
-        : m_renderHeartbeat(false)
-        , m_dataHeartbeat(false)
-        , m_missedHeartbeatCycles(0)
-        , m_keepaliveHalted(false)
-        , m_successfulPings(0)
-    {}
+namespace {
 
-    void feedDataHeartbeat() {
-        m_dataHeartbeat.store(true, std::memory_order_relaxed);
+int bindUnixDgramSocket(const std::string &path)
+{
+    ::unlink(path.c_str());
+
+    int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    REQUIRE(fd >= 0);
+
+    struct timeval tv{};
+    tv.tv_sec = 0;
+    tv.tv_usec = 100000; // 100 ms timeout for negative assertions
+    REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0);
+
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    REQUIRE(path.size() < sizeof(addr.sun_path));
+    std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+
+    const socklen_t addrLen =
+        static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + path.size() + 1);
+    REQUIRE(::bind(fd, reinterpret_cast<const struct sockaddr *>(&addr), addrLen) == 0);
+    return fd;
+}
+
+bool tryRecvDatagram(int fd, std::string &out)
+{
+    char buf[256] = {};
+    const ssize_t n = ::recv(fd, buf, sizeof(buf) - 1, 0);
+    if (n <= 0) {
+        return false;
     }
+    out.assign(buf, static_cast<std::size_t>(n));
+    return true;
+}
 
-    void feedRenderHeartbeat() {
-        m_renderHeartbeat.store(true, std::memory_order_relaxed);
+void drainSocket(int fd)
+{
+    char buf[256];
+    while (::recv(fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {
     }
+}
 
-    bool ping() {
-        bool renderOk = m_renderHeartbeat.exchange(false, std::memory_order_acq_rel);
-        bool dataOk = m_dataHeartbeat.exchange(false, std::memory_order_acq_rel);
+} // namespace
 
-        if (!renderOk || !dataOk) {
-            int misses = ++m_missedHeartbeatCycles;
-            if (misses >= MAX_ALLOWED_MISSED_CYCLES) {
-                m_keepaliveHalted = true;
-                return false; // Stalled: keepalive ceased
-            }
-        } else {
-            m_missedHeartbeatCycles.store(0, std::memory_order_relaxed);
-        }
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
 
-        m_successfulPings++;
-        return true;
-    }
+    std::cout << "[TEST] Running real UI SystemdNotifier Watchdog Gate tests..." << std::endl;
 
-    int missedCycles() const {
-        return m_missedHeartbeatCycles.load(std::memory_order_relaxed);
-    }
+    const std::string sockPath = "/tmp/mfds_sd_notify_ui_" + std::to_string(::getpid()) + ".sock";
+    const int serverFd = bindUnixDgramSocket(sockPath);
+    REQUIRE(::setenv("NOTIFY_SOCKET", sockPath.c_str(), 1) == 0);
 
-    bool isKeepaliveHalted() const {
-        return m_keepaliveHalted;
-    }
-
-    int successfulPings() const {
-        return m_successfulPings;
-    }
-
-private:
-    std::atomic<bool> m_renderHeartbeat;
-    std::atomic<bool> m_dataHeartbeat;
-    std::atomic<int> m_missedHeartbeatCycles;
-    bool m_keepaliveHalted;
-    int m_successfulPings;
-};
-
-int main() {
-    std::cout << "[TEST] Running Watchdog Supervisor Concurrency & Static Data Tests..." << std::endl;
-
-    // Test 1: Static data scenario (DEF-01 & DEF-02)
-    // When data is static (no external file modifications), DataManager's health timer
-    // and GUI pulse timer continuously feed heartbeats. Watchdog must NOT halt.
+    // Test 1: Lifecycle READY=1 / STOPPING=1 and static data keepalive (100 cycles)
     {
-        MockWatchdogSupervisor supervisor;
+        SystemdNotifier notifier(5000);
+        REQUIRE(notifier.isSocketConfigured());
+
+        std::string msg;
+        REQUIRE(notifier.notifyReady());
+        REQUIRE(tryRecvDatagram(serverFd, msg) && msg == "READY=1");
+
         for (int cycle = 0; cycle < 100; ++cycle) {
-            supervisor.feedDataHeartbeat();   // Health timer pulse
-            supervisor.feedRenderHeartbeat(); // GUI pulse timer
-            bool ok = supervisor.ping();
-            assert(ok && "Keepalive ping must succeed during static data operation");
-            assert(supervisor.missedCycles() == 0 && "Missed cycles must remain 0");
+            notifier.feedDataHeartbeat();
+            notifier.feedRenderHeartbeat();
+            notifier.ping();
+            REQUIRE(tryRecvDatagram(serverFd, msg) && msg == "WATCHDOG=1");
+            REQUIRE(notifier.missedHeartbeatCycles() == 0);
+            REQUIRE(notifier.isWatchdogHealthy());
         }
-        assert(supervisor.successfulPings() == 100);
-        assert(!supervisor.isKeepaliveHalted());
-        std::cout << "  [PASS] Test 1: Static data operation maintains keepalive (100 cycles ok)." << std::endl;
+
+        REQUIRE(notifier.notifyStopping());
+        REQUIRE(tryRecvDatagram(serverFd, msg) && msg == "STOPPING=1");
+        std::cout << "  [PASS] Test 1: Static data keepalive (100 WATCHDOG=1 cycles) + READY/STOPPING ok."
+                  << std::endl;
     }
 
-    // Test 2: Subsystem Stall Detection (GUI deadlock or Data thread freeze)
+    // Test 2: Subsystem Stall Detection halts WATCHDOG=1 at missed cycle 2
     {
-        MockWatchdogSupervisor supervisor;
-        // Cycle 1: Render stalled (not fed)
-        supervisor.feedDataHeartbeat();
-        bool ok1 = supervisor.ping();
-        assert(ok1 && "First missed cycle does not immediately reboot");
-        assert(supervisor.missedCycles() == 1);
+        drainSocket(serverFd);
+        SystemdNotifier notifier(5000);
+        // Consume initial armed heartbeats first
+        notifier.ping();
+        std::string msg;
+        REQUIRE(tryRecvDatagram(serverFd, msg) && msg == "WATCHDOG=1");
 
-        // Cycle 2: Render still stalled
-        supervisor.feedDataHeartbeat();
-        bool ok2 = supervisor.ping();
-        assert(!ok2 && "Second missed cycle must halt keepalive to trigger hardware reboot");
-        assert(supervisor.missedCycles() == 2);
-        assert(supervisor.isKeepaliveHalted());
-        std::cout << "  [PASS] Test 2: Stalled subsystem correctly triggers keepalive halt at cycle 2." << std::endl;
+        // Cycle 1: Render stalled (only data fed) -> 1 missed cycle, still pings
+        notifier.feedDataHeartbeat();
+        notifier.ping();
+        REQUIRE(notifier.missedHeartbeatCycles() == 1);
+        REQUIRE(notifier.isWatchdogHealthy());
+        REQUIRE(tryRecvDatagram(serverFd, msg) && msg == "WATCHDOG=1");
+
+        // Cycle 2: Render still stalled -> 2 missed cycles, MUST halt WATCHDOG=1
+        notifier.feedDataHeartbeat();
+        notifier.ping();
+        REQUIRE(notifier.missedHeartbeatCycles() == 2);
+        REQUIRE(!notifier.isWatchdogHealthy());
+        REQUIRE(!tryRecvDatagram(serverFd, msg));
+
+        std::cout << "  [PASS] Test 2: Stalled render subsystem halted WATCHDOG=1 at cycle 2." << std::endl;
     }
 
-    // Test 3: Multi-Threaded Stress Test (DEF-03 Concurrency Safety)
+    // Test 3: Multi-Threaded Stress Test (Render + Data + Watchdog Ping)
     {
-        MockWatchdogSupervisor supervisor;
+        drainSocket(serverFd);
+        SystemdNotifier notifier(5000);
         std::atomic<bool> running{true};
 
-        // Render Thread
         std::thread renderThread([&]() {
             while (running.load(std::memory_order_relaxed)) {
-                supervisor.feedRenderHeartbeat();
+                notifier.feedRenderHeartbeat();
                 std::this_thread::yield();
             }
         });
 
-        // Data / IPC Thread
         std::thread dataThread([&]() {
             while (running.load(std::memory_order_relaxed)) {
-                supervisor.feedDataHeartbeat();
+                notifier.feedDataHeartbeat();
                 std::this_thread::yield();
             }
         });
 
-        // Watchdog Ping Thread
         for (int i = 0; i < 1000; ++i) {
-            supervisor.ping();
+            notifier.ping();
+            drainSocket(serverFd);
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
 
@@ -145,10 +170,14 @@ int main() {
         renderThread.join();
         dataThread.join();
 
-        assert(!supervisor.isKeepaliveHalted());
-        std::cout << "  [PASS] Test 3: Multi-threaded concurrent heartbeat feeding passed (1,000 pings)." << std::endl;
+        REQUIRE(notifier.isWatchdogHealthy());
+        std::cout << "  [PASS] Test 3: Multi-threaded concurrent heartbeat feeding passed (1,000 pings)."
+                  << std::endl;
     }
 
-    std::cout << "[TEST] All Watchdog Supervisor integration tests PASSED!" << std::endl;
+    ::close(serverFd);
+    ::unlink(sockPath.c_str());
+
+    std::cout << "[TEST] All real UI SystemdNotifier Watchdog tests PASSED!" << std::endl;
     return 0;
 }
