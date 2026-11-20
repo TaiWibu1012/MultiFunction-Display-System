@@ -65,5 +65,21 @@
     "HỆ THỐNG HIỂN THỊ ĐA CHỨC NĂNG (MFDS) VẬN HÀNH TRÊN CUSTOM YOCTO LINUX EMBEDDED OS",
     "GIAO DIỆN ĐỒ HỌA HIỆU NĂNG CAO: QT 6.8 EGLFS KMS/DRM NATIVE - DIRECT RENDERING VC4",
     "TRẠNG THÁI HỆ THỐNG: BÌNH THƯỜNG | KẾT NỐI MẠNG: ỔN ĐỊNH | WATCHDOG SUPERVISOR: ACTIVE"
-  ]
+  ],
+  "weather": {
+    "temperature_c": 31.0,
+    "humidity_pct": 68,
+    "icon": "🌤️",
+    "description": "Nắng dịu",
+    "text": "31.0°C | Độ ẩm: 68%",
+    "updated_at": "2026-10-28T07:30:00Z"
+  },
+  "telemetry": {
+    "soc_temp_c": 48.5,
+    "screen_power": true,
+    "button_count": 0,
+    "watchdog_mode": "systemd-sd_notify",
+    "ipc_status": "synced",
+    "updated_at": "2026-10-28T07:30:00Z"
+  }
 }

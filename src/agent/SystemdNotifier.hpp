@@ -1,0 +1,6 @@
+#ifndef MFDS_AGENT_SYSTEMD_NOTIFIER_HPP
+#define MFDS_AGENT_SYSTEMD_NOTIFIER_HPP
+
+#include "../common/SystemdNotifier.hpp"
+
+#endif // MFDS_AGENT_SYSTEMD_NOTIFIER_HPP
