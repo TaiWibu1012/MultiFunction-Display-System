@@ -6,18 +6,18 @@
 #include <QFont>
 #include <QSocketNotifier>
 #include <QQuickWindow>
+#include <QPointer>
 #include <QTimer>
+
 #include <csignal>
 #include <ctime>
 #include <sys/socket.h>
 #include <unistd.h>
-#include <fcntl.h>
+
 #include "DataManager.hpp"
-#include "WatchdogSupervisor.hpp"
-#include "WeatherFetcher.h"
+#include "SystemdNotifier.hpp"
 
 // Socketpair descriptor for asynchronous POSIX signal delivery into Qt Event Loop
-// DEF-08: Initialized to -1 and closed cleanly upon termination
 static int sigFd[2] = {-1, -1};
 
 static void posixSignalHandler(int sig)
@@ -25,7 +25,7 @@ static void posixSignalHandler(int sig)
     char a = static_cast<char>(sig);
     if (sigFd[0] >= 0) {
         ssize_t ret = ::write(sigFd[0], &a, sizeof(a));
-        (void)ret; // Non-blocking write; ignore return in async signal handler
+        (void)ret;
     }
 }
 
@@ -46,15 +46,15 @@ int main(int argc, char *argv[])
     app.setOverrideCursor(QCursor(Qt::BlankCursor));
 
     // Load bundled Vietnamese typography (Be Vietnam Pro)
-    QFontDatabase::addApplicationFont(":/qt/qml/MultiFunctionDisplay/assets/fonts/BeVietnamPro-Regular.ttf");
-    QFontDatabase::addApplicationFont(":/qt/qml/MultiFunctionDisplay/assets/fonts/BeVietnamPro-SemiBold.ttf");
-    QFontDatabase::addApplicationFont(":/qt/qml/MultiFunctionDisplay/assets/fonts/BeVietnamPro-Bold.ttf");
+    QFontDatabase::addApplicationFont(QStringLiteral(":/qt/qml/MultiFunctionDisplay/assets/fonts/BeVietnamPro-Regular.ttf"));
+    QFontDatabase::addApplicationFont(QStringLiteral(":/qt/qml/MultiFunctionDisplay/assets/fonts/BeVietnamPro-SemiBold.ttf"));
+    QFontDatabase::addApplicationFont(QStringLiteral(":/qt/qml/MultiFunctionDisplay/assets/fonts/BeVietnamPro-Bold.ttf"));
 
-    QFont appFont("Be Vietnam Pro");
+    QFont appFont(QStringLiteral("Be Vietnam Pro"));
     appFont.setStyleHint(QFont::SansSerif);
     app.setFont(appFont);
 
-    // 1. Setup POSIX signal handler with non-blocking socketpair (DEF-08)
+    // 1. Setup POSIX signal handler with non-blocking socketpair
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sigFd) == 0) {
         struct sigaction sa;
         sa.sa_handler = posixSignalHandler;
@@ -68,7 +68,7 @@ int main(int argc, char *argv[])
         QObject::connect(sn, &QSocketNotifier::activated, [&app]() {
             char sig = 0;
             if (::read(sigFd[1], &sig, sizeof(sig)) > 0) {
-                qInfo() << "[Main] Received shutdown signal (" << int(sig) << "). Gracefully closing application...";
+                qInfo() << "[Main] Received shutdown signal (" << int(sig) << "). Gracefully closing mfds-ui...";
                 app.quit();
             }
         });
@@ -76,34 +76,37 @@ int main(int argc, char *argv[])
         qWarning() << "[Main] Failed to create signal socketpair. Falling back to default signal disposition.";
     }
 
-    // 2. Initialize Hardware Watchdog Supervisor (15s hardware timeout, 5s check interval)
-    WatchdogSupervisor watchdog(15, 5);
+    // 2. Initialize systemd Watchdog / sd_notify supervisor (5s heartbeat interval for WatchdogSec=15s)
+    SystemdNotifier systemdNotifier(5000);
 
-    // 3. Initialize DataManager & WeatherFetcher
+    // 3. Initialize read-only DataManager (inotify atomic IPC reader)
     DataManager dataManager;
-    WeatherFetcher weatherFetcher;
 
-    // DEF-01: Connect Data Heartbeat
-    // - Continuous health heartbeat verifies IPC watcher liveness even when data.json is static
-    // - dataReadSuccessful also pulses heartbeat whenever new payload is processed
+    // Gate WATCHDOG=1 pings on DataManager health heartbeat
     QObject::connect(&dataManager, &DataManager::healthHeartbeat,
-                     &watchdog, &WatchdogSupervisor::feedDataHeartbeat);
+                     &systemdNotifier, &SystemdNotifier::feedDataHeartbeat);
     QObject::connect(&dataManager, &DataManager::dataReadSuccessful,
-                     &watchdog, &WatchdogSupervisor::feedDataHeartbeat);
+                     &systemdNotifier, &SystemdNotifier::feedDataHeartbeat);
 
-    // DEF-02: Connect Render / GUI Event Loop Heartbeat
-    // A periodic 2-second GUI timer ensures static QML scenes and DPMS standby display modes
-    // do not starve the watchdog, while still guaranteeing the GUI event loop is actively dispatching
+    // Honest Render Watchdog (ARCH-G):
+    // - During DPMS standby (screenPower == false): feed render heartbeat directly while rendering is paused.
+    // - During active display (screenPower == true): request a frame update so QQuickWindow::frameSwapped
+    //   is the sole feeder of feedRenderHeartbeat(), catching real GPU/render thread stalls.
+    QPointer<QQuickWindow> mainWindow;
     auto *guiHeartbeatTimer = new QTimer(&app);
     QObject::connect(guiHeartbeatTimer, &QTimer::timeout,
-                     &watchdog, &WatchdogSupervisor::feedRenderHeartbeat);
+                     &app, [&systemdNotifier, &dataManager, &mainWindow]() {
+        if (!dataManager.screenPower()) {
+            systemdNotifier.feedRenderHeartbeat();
+        } else if (mainWindow) {
+            mainWindow->update();
+        }
+    });
     guiHeartbeatTimer->start(2000);
 
-    // 4. Initialize QML Engine
+    // 4. Initialize QML Engine (pure presentation layer, zero network access)
     QQmlApplicationEngine engine;
-    engine.rootContext()->setContextProperty("dataManager", &dataManager);
-    engine.rootContext()->setContextProperty("watchdog", &watchdog);
-    engine.rootContext()->setContextProperty("weatherManager", &weatherFetcher);
+    engine.rootContext()->setContextProperty(QStringLiteral("dataManager"), &dataManager);
 
     const QUrl url(QStringLiteral("qrc:/qt/qml/MultiFunctionDisplay/Main.qml"));
 
@@ -114,20 +117,23 @@ int main(int argc, char *argv[])
         },
         Qt::QueuedConnection);
 
-    // Hook frameSwapped to also feed render heartbeat when active animations are rendering
+    // Hook frameSwapped to feed render heartbeat during active EGLFS rendering
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
-                     &app, [&watchdog](QObject *object, const QUrl &objUrl) {
+                     &app, [&systemdNotifier, &mainWindow](QObject *object, const QUrl &objUrl) {
         if (!object) {
             qCritical() << "[Main] Object creation failed for:" << objUrl;
             return;
         }
         qInfo() << "[Main] QML root object loaded successfully:" << objUrl;
-        auto *window = qobject_cast<QQuickWindow*>(object);
+        auto *window = qobject_cast<QQuickWindow *>(object);
         if (window) {
+            mainWindow = window;
             QObject::connect(window, &QQuickWindow::frameSwapped,
-                             &watchdog, &WatchdogSupervisor::feedRenderHeartbeat);
-            qInfo() << "[Main] Render loop hooked to Watchdog heartbeat via QQuickWindow::frameSwapped.";
+                             &systemdNotifier, &SystemdNotifier::feedRenderHeartbeat);
+            qInfo() << "[Main] Render loop hooked to SystemdNotifier via QQuickWindow::frameSwapped.";
         }
+        systemdNotifier.notifyReady();
+        systemdNotifier.startWatchdog();
     });
 
     // Load Main QML
@@ -138,9 +144,13 @@ int main(int argc, char *argv[])
     }
 
     // Execute application event loop
-    int exitCode = app.exec();
+    const int exitCode = app.exec();
 
-    // DEF-08: Orderly cleanup of signal socket descriptors
+    // Notify systemd of clean shutdown
+    systemdNotifier.stopWatchdog();
+    systemdNotifier.notifyStopping();
+
+    // Orderly cleanup of signal socket descriptors
     if (sigFd[0] >= 0) {
         ::close(sigFd[0]);
         sigFd[0] = -1;

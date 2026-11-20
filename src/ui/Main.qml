@@ -18,14 +18,11 @@ Window {
 
     Timer {
         interval: 30000 // Refresh schedule status every 30 seconds
-        running: true
+        running: typeof dataManager === "undefined" || dataManager.screenPower
         repeat: true
         onTriggered: {
             var now = new Date()
             rootWindow.currentHourDecimal = now.getHours() + now.getMinutes() / 60.0
-            if (typeof weatherManager !== "undefined") {
-                weatherManager.fetchWeather()
-            }
         }
     }
 
@@ -47,6 +44,20 @@ Window {
         if (status === "ĐANG DIỄN RA") return "#16a34a" // Vivid Green
         if (status === "SẮP DIỄN RA") return "#2563eb"  // Blue
         return "#64748b" // Slate grey
+    }
+
+    function getNoticeBadgeColor(priority) {
+        if (priority === "urgent") return "#dc2626"
+        if (priority === "update") return "#4A9782"
+        if (priority === "info") return "#0284c7"
+        return "#004030"
+    }
+
+    function getNoticeBadgeText(priority) {
+        if (priority === "urgent") return "KHẨN CẤP"
+        if (priority === "update") return "CẬP NHẬT"
+        if (priority === "info") return "TIN MỚI"
+        return "THÔNG BÁO"
     }
 
     ColumnLayout {
@@ -88,7 +99,7 @@ Window {
                             width: 10
                             height: 10
                             radius: 5
-                            color: "#22c55e"
+                            color: dataManager.screenPower ? "#22c55e" : "#f59e0b"
                         }
                         Text {
                             text: "MFDS KIOSK"
@@ -113,8 +124,8 @@ Window {
                         elide: Text.ElideRight
                     }
                     Text {
-                        text: "📍 " + ((typeof dataManager !== "undefined" && dataManager.location !== "")
-                                      ? dataManager.location : "Trung Tâm Điều Hành Hệ Thống") + 
+                        text: "◆ " + ((typeof dataManager !== "undefined" && dataManager.location !== "")
+                                      ? dataManager.location : "Trung Tâm Điều Hành Hệ Thống") +
                               "  •  Node: " + ((typeof dataManager !== "undefined" && dataManager.deviceName !== "")
                                       ? dataManager.deviceName : "MFDS-Display-01")
                         font.pixelSize: 12
@@ -123,7 +134,7 @@ Window {
                     }
                 }
 
-                // Weather Widget (Open-Meteo REST API)
+                // Weather Widget (Synced via mfds-agent -> atomic state.json)
                 Rectangle {
                     Layout.preferredWidth: Math.max(220, Math.round(rootWindow.width * 0.18))
                     Layout.preferredHeight: Math.max(52, Math.round(rootWindow.height * 0.08))
@@ -137,20 +148,40 @@ Window {
                         anchors.margins: 8
                         spacing: 8
 
-                        Text {
-                            text: (typeof weatherManager !== "undefined") ? weatherManager.weatherIcon : "🌤️"
-                            font.pixelSize: 26
+                        Rectangle {
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 34
+                            radius: 6
+                            color: "#004030"
+                            border.color: "#4A9782"
+                            border.width: 1
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: (typeof dataManager !== "undefined" && dataManager.weatherIcon !== "")
+                                      ? dataManager.weatherIcon : "CLD"
+                                font.pixelSize: 12
+                                font.bold: true
+                                color: "#FFE100"
+                            }
                         }
                         ColumnLayout {
+                            Layout.fillWidth: true
                             spacing: 1
                             Text {
-                                text: (typeof weatherManager !== "undefined") ? weatherManager.weatherText : "28.5°C | Độ ẩm: 65%"
+                                Layout.fillWidth: true
+                                text: (typeof dataManager !== "undefined" && dataManager.weatherText !== "")
+                                      ? dataManager.weatherText : "--°C | Độ ẩm: --%"
                                 font.pixelSize: 13
                                 font.bold: true
                                 color: "#ffffff"
+                                elide: Text.ElideRight
                             }
                             Text {
-                                text: "Thời tiết thực tế" + ((typeof weatherManager !== "undefined" && weatherManager.weatherDescription !== "") ? (" • " + weatherManager.weatherDescription) : "")
+                                Layout.fillWidth: true
+                                text: "Thời tiết thực tế" +
+                                      ((typeof dataManager !== "undefined" && dataManager.weatherDescription !== "")
+                                       ? (" • " + dataManager.weatherDescription) : "")
                                 font.pixelSize: 10
                                 color: "#C7E9D3"
                                 elide: Text.ElideRight
@@ -159,7 +190,7 @@ Window {
                     }
                 }
 
-                // Digital Clock Widget (Synced with Vietnam Time UTC+7)
+                // Digital Clock Widget (Synced with Vietnam Time UTC+7 via chronyd)
                 ClockWidget {
                     Layout.preferredWidth: 220
                     Layout.preferredHeight: Math.max(52, Math.round(rootWindow.height * 0.08))
@@ -182,7 +213,7 @@ Window {
                 Layout.preferredWidth: Math.round(rootWindow.width * 0.60)
                 spacing: 12
 
-                // Khối 1: Thông tin Trực ban Điều hành (Ẩn danh, chuẩn hóa kỹ thuật)
+                // Khối 1: Thông tin Trực ban Điều hành
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.max(88, Math.round(rootWindow.height * 0.15))
@@ -199,14 +230,14 @@ Window {
                         RowLayout {
                             Layout.fillWidth: true
                             Text {
-                                text: "🏛️ ĐƠN VỊ VẬN HÀNH & GIÁM SÁT HỆ THỐNG"
+                                text: "■ ĐƠN VỊ VẬN HÀNH & GIÁM SÁT HỆ THỐNG"
                                 font.pixelSize: 13
                                 font.bold: true
                                 color: "#004030"
                                 Layout.fillWidth: true
                             }
                             Text {
-                                text: "Node ID: BCM2711-KMS"
+                                text: "Node ID: " + dataManager.deviceName
                                 font.pixelSize: 11
                                 font.bold: true
                                 color: "#4A9782"
@@ -261,7 +292,7 @@ Window {
                                     anchors.margins: 8
                                     spacing: 2
                                     Text { text: "TRẠM HIỂN THỊ MFDS"; font.pixelSize: 10; font.bold: true; color: "#16a34a" }
-                                    Text { text: "Phòng LAB Đo Kiểm"; font.pixelSize: 14; font.bold: true; color: "#004030" }
+                                    Text { text: dataManager.location; font.pixelSize: 14; font.bold: true; color: "#004030"; elide: Text.ElideRight; Layout.fillWidth: true }
                                     Text { text: "Tần số: 60 FPS • EGLFS KMS"; font.pixelSize: 10; color: "#64748b"; elide: Text.ElideRight; Layout.fillWidth: true }
                                 }
                             }
@@ -286,7 +317,7 @@ Window {
                         RowLayout {
                             Layout.fillWidth: true
                             Text {
-                                text: "📢 BẢNG THÔNG BÁO VẬN HÀNH"
+                                text: "» BẢNG THÔNG BÁO VẬN HÀNH"
                                 font.pixelSize: 13
                                 font.bold: true
                                 color: "#004030"
@@ -318,24 +349,20 @@ Window {
                                     anchors.margins: 8
                                     spacing: 10
 
-                                    // Nhãn phân loại không có chữ khẩn cấp
                                     Rectangle {
                                         Layout.preferredWidth: 82
                                         Layout.preferredHeight: 24
                                         radius: 4
-                                        color: modelData.priority === "update" ? "#4A9782" :
-                                               (modelData.priority === "info" ? "#0284c7" : "#004030")
+                                        color: rootWindow.getNoticeBadgeColor(modelData.priority)
                                         Text {
                                             anchors.centerIn: parent
-                                            text: modelData.priority === "update" ? "CẬP NHẬT" :
-                                                 (modelData.priority === "info" ? "TIN MỚI" : "THÔNG BÁO")
+                                            text: rootWindow.getNoticeBadgeText(modelData.priority)
                                             font.pixelSize: 10
                                             font.bold: true
                                             color: "white"
                                         }
                                     }
 
-                                    // Tiêu đề & trích đoạn
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: 1
@@ -357,9 +384,8 @@ Window {
                                         }
                                     }
 
-                                    // Ngày đăng
                                     Text {
-                                        text: "📅 " + (modelData.date ? modelData.date : "")
+                                        text: "• " + (modelData.date ? modelData.date : "")
                                         font.pixelSize: 10
                                         color: "#64748b"
                                     }
@@ -392,7 +418,7 @@ Window {
                         spacing: 8
 
                         Text {
-                            text: "🗓️ LỊCH HOẠT ĐỘNG VẬN HÀNH TRONG NGÀY"
+                            text: "■ LỊCH HOẠT ĐỘNG VẬN HÀNH TRONG NGÀY"
                             font.pixelSize: 13
                             font.bold: true
                             color: "#004030"
@@ -420,7 +446,7 @@ Window {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Text {
-                                            text: "⏰ " + (modelData.time_slot ? modelData.time_slot : "")
+                                            text: "● " + (modelData.time_slot ? modelData.time_slot : "")
                                             font.pixelSize: 11
                                             font.bold: true
                                             color: "#004030"
@@ -451,7 +477,7 @@ Window {
                                     }
 
                                     Text {
-                                        text: "📍 " + (modelData.room ? modelData.room : "") + "  •  👤 " + (modelData.host ? modelData.host : "")
+                                        text: "◆ " + (modelData.room ? modelData.room : "") + "  •  " + (modelData.host ? modelData.host : "")
                                         font.pixelSize: 10
                                         color: "#64748b"
                                         elide: Text.ElideRight
@@ -462,7 +488,7 @@ Window {
                     }
                 }
 
-                // Khối 2: Thông số Trạm Kiosk & Watchdog
+                // Khối 2: Thông số Trạm Kiosk & Telemetry thật từ mfds-agent / mfds_ctrl
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.max(90, Math.round(rootWindow.height * 0.16))
@@ -477,7 +503,7 @@ Window {
                         spacing: 6
 
                         Text {
-                            text: "⚙️ THÔNG SỐ VẬN HÀNH & WATCHDOG TRẠM"
+                            text: "■ THÔNG SỐ VẬN HÀNH & WATCHDOG TRẠM"
                             font.pixelSize: 12
                             font.bold: true
                             color: "#004030"
@@ -524,24 +550,38 @@ Window {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10
                                 anchors.rightMargin: 10
+                                spacing: 8
 
-                                Text {
-                                    text: "🟢 Watchdog: Armed (15s)"
-                                    font.pixelSize: 11
-                                    font.bold: true
-                                    color: "#16a34a"
+                                RowLayout {
+                                    spacing: 5
                                     Layout.fillWidth: true
+                                    Rectangle {
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        color: "#16a34a"
+                                    }
+                                    Text {
+                                        text: "WD: " + dataManager.watchdogStatus
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                        color: "#16a34a"
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
                                 }
                                 Text {
-                                    text: "🔄 IPC: Inotify Active"
+                                    text: "◆ IPC: " + dataManager.ipcStatus
                                     font.pixelSize: 11
                                     color: "#0284c7"
+                                    elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 Text {
-                                    text: "🖥️ HDMI-A-2 Direct"
+                                    text: (dataManager.socTempC > 75.0 ? "▲ SoC: " : "● SoC: ") + dataManager.socTempText
                                     font.pixelSize: 11
-                                    color: "#4A9782"
+                                    font.bold: dataManager.socTempC > 75.0
+                                    color: dataManager.socTempC > 75.0 ? "#dc2626" : "#4A9782"
                                 }
                             }
                         }
@@ -551,11 +591,23 @@ Window {
         }
 
         // ====================================================================
-        // 3. FOOTER SECTION (Marquee News Banner)
+        // 3. FOOTER SECTION (Marquee News Banner - pauses on DPMS standby)
         // ====================================================================
         NewsBanner {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(40, Math.round(rootWindow.height * 0.065))
+            active: dataManager.screenPower
         }
+    }
+
+    // Full-screen DPMS Standby Blackout Overlay (GPIO 17 button -> screenPower=false)
+    Rectangle {
+        id: standbyOverlay
+        anchors.fill: parent
+        z: 9999
+        color: "#000000"
+        visible: opacity > 0
+        opacity: (typeof dataManager !== "undefined" && !dataManager.screenPower) ? 1.0 : 0.0
+        Behavior on opacity { NumberAnimation { duration: 250 } }
     }
 }
