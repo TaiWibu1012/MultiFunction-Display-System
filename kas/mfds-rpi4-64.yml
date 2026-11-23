@@ -40,7 +40,7 @@ repos:
 
   meta-qt6:
     url: https://code.qt.io/yocto/meta-qt6.git
-    branch: 6.8
+    branch: "6.8"
     commit: 9171654d75b563a8d8e63a970360a3f952718924
 
   meta-rauc:
