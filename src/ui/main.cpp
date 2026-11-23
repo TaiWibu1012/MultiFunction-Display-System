@@ -98,7 +98,7 @@ int main(int argc, char *argv[])
                      &app, [&systemdNotifier, &dataManager, &mainWindow]() {
         if (!dataManager.screenPower()) {
             systemdNotifier.feedRenderHeartbeat();
-        } else if (mainWindow) {
+        } else if (mainWindow && !systemdNotifier.renderHeartbeat()) {
             mainWindow->update();
         }
     });
@@ -129,7 +129,8 @@ int main(int argc, char *argv[])
         if (window) {
             mainWindow = window;
             QObject::connect(window, &QQuickWindow::frameSwapped,
-                             &systemdNotifier, &SystemdNotifier::feedRenderHeartbeat);
+                             &systemdNotifier, &SystemdNotifier::feedRenderHeartbeat,
+                             Qt::DirectConnection);
             qInfo() << "[Main] Render loop hooked to SystemdNotifier via QQuickWindow::frameSwapped.";
         }
         systemdNotifier.notifyReady();

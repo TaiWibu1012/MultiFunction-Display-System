@@ -10,26 +10,31 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
 MFDS_REPO_DIR ?= "${TOPDIR}/.."
 
-SRC_URI = " \
-    file://${MFDS_REPO_DIR}/src/driver/mfds_ctrl.c \
-    file://${MFDS_REPO_DIR}/src/driver/Makefile \
-    file://99-mfds-ctrl.rules \
-"
+SRC_URI = "file://99-mfds-ctrl.rules"
 
-S = "${WORKDIR}"
+S = "${WORKDIR}/src"
 
 EXTRA_OEMAKE += "KERNEL_SRC=${STAGING_KERNEL_DIR}"
+
+do_configure:append() {
+    install -d ${S}
+    install -m 0644 ${MFDS_REPO_DIR}/src/driver/mfds_ctrl.c ${S}/mfds_ctrl.c
+    install -m 0644 ${MFDS_REPO_DIR}/src/driver/Makefile ${S}/Makefile
+}
 
 do_compile() {
     oe_runmake -C ${STAGING_KERNEL_DIR} M=${S} modules
 }
 
 do_install() {
-    oe_runmake -C ${STAGING_KERNEL_DIR} M=${S} INSTALL_MOD_PATH=${D} modules_install
+    oe_runmake -C ${STAGING_KERNEL_DIR} M=${S} INSTALL_MOD_PATH=${D} MODLIB=${D}${nonarch_base_libdir}/modules/${KERNEL_VERSION} modules_install
     install -d ${D}${sysconfdir}/udev/rules.d
     install -m 0644 ${WORKDIR}/99-mfds-ctrl.rules ${D}${sysconfdir}/udev/rules.d/99-mfds-ctrl.rules
 }
 
-FILES:${PN} += "${sysconfdir}/udev/rules.d/99-mfds-ctrl.rules"
+FILES:${PN} += " \
+    ${nonarch_base_libdir}/modules \
+    ${sysconfdir}/udev/rules.d/99-mfds-ctrl.rules \
+"
 KERNEL_MODULE_AUTOLOAD += "mfds_ctrl"
 RPROVIDES:${PN} += "kernel-module-mfds-ctrl"

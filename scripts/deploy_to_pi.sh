@@ -141,18 +141,107 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl enable mfds-agent.service mfds-ui.service
     systemctl restart mfds-agent.service mfds-ui.service
 else
-    echo "[INFO] Detected SysVinit — installing /etc/init.d/mfds-kiosk for mfds-agent + mfds-ui..."
+    echo "[INFO] Detected SysVinit — installing /etc/init.d/mfds-timesync and /etc/init.d/mfds-kiosk..."
+    echo "ICT-7" > /etc/TZ
+
+    # 1. Persistent boot-time NTP/time synchronization service (runs on every boot)
+    cat <<'TIME_EOF' > /etc/init.d/mfds-timesync
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          mfds-timesync
+# Required-Start:    $local_fs $network
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Automatic Boot-Time NTP Clock Synchronization for MFDS
+### END INIT INFO
+
+export TZ="ICT-7"
+PIDFILE="/var/run/mfds-ntpd.pid"
+
+sync_clock_bg() {
+    # Wait up to 60s for network interface / default route to come up after boot
+    i=0
+    while [ "$i" -lt 30 ]; do
+        if ip route 2>/dev/null | grep -q '^default'; then
+            break
+        fi
+        sleep 2
+        i=$((i + 1))
+    done
+
+    # Priority 1: chronyd (if present)
+    if command -v chronyd >/dev/null 2>&1; then
+        chronyc -a makestep >/dev/null 2>&1 || true
+        return 0
+    fi
+
+    # Priority 2: BusyBox ntpd (bounded 15s one-shot step; if UDP/123 succeeds, keep daemon 24/7)
+    if command -v ntpd >/dev/null 2>&1; then
+        killall ntpd 2>/dev/null || true
+        if timeout 15 ntpd -n -q -p pool.ntp.org -p time.google.com >/var/log/mfds-timesync.log 2>&1; then
+            ntpd -p pool.ntp.org -p time.google.com >/dev/null 2>&1 &
+            echo $! > "$PIDFILE"
+            return 0
+        fi
+    fi
+
+    # Priority 3: rdate fallback (bounded 10s)
+    if command -v rdate >/dev/null 2>&1; then
+        if timeout 10 rdate -s time.nist.gov >>/var/log/mfds-timesync.log 2>&1; then
+            return 0
+        fi
+    fi
+
+    # Priority 4: HTTP Date header fallback (when UDP/123 is blocked by firewall)
+    if command -v wget >/dev/null 2>&1; then
+        http_date="$(timeout 10 wget -qSO- --spider http://clients3.google.com/generate_204 2>&1 | sed -n 's/^[[:space:]]*Date:[[:space:]]*//p' | head -n 1)"
+        if [ -n "$http_date" ]; then
+            date -u -s "$http_date" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+case "$1" in
+    start|restart)
+        echo "Starting mfds-timesync (background NTP sync)..."
+        sync_clock_bg &
+        ;;
+    stop)
+        killall ntpd 2>/dev/null || true
+        rm -f "$PIDFILE"
+        ;;
+    status)
+        if pgrep -x ntpd >/dev/null 2>&1; then
+            echo "mfds-timesync (ntpd): RUNNING (UTC: $(date -u '+%Y-%m-%d %H:%M:%S'))"
+        else
+            echo "mfds-timesync: IDLE (UTC: $(date -u '+%Y-%m-%d %H:%M:%S'))"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac
+exit 0
+TIME_EOF
+    chmod +x /etc/init.d/mfds-timesync
+    ln -snf /etc/init.d/mfds-timesync /etc/rc5.d/S45mfds-timesync 2>/dev/null || true
+    /etc/init.d/mfds-timesync start
+
+    # 2. MFDS Kiosk service (mfds-agent + mfds-ui)
     cat <<'INIT_EOF' > /etc/init.d/mfds-kiosk
 #!/bin/sh
 ### BEGIN INIT INFO
 # Provides:          mfds-kiosk
-# Required-Start:    $local_fs $network
+# Required-Start:    $local_fs $network mfds-timesync
 # Required-Stop:     $local_fs
 # Default-Start:     2 3 4 5
 # Default-Stop:      0 1 6
 # Short-Description: MFDS Edge Agent & Qt6 EGLFS Kiosk UI
 ### END INIT INFO
 
+export TZ="ICT-7"
 export MFDS_DATA_DIR="/var/lib/mfds"
 export MFDS_STATE_DIR="/run/mfds"
 export QT_QPA_PLATFORM="eglfs"
@@ -163,10 +252,18 @@ export QT_QPA_EGLFS_HIDECURSOR="1"
 start() {
     mkdir -p "$MFDS_DATA_DIR" "$MFDS_STATE_DIR"
     echo "Starting mfds-agent..."
-    nohup /usr/bin/mfds-agent >/var/log/mfds-agent.log 2>&1 &
+    if command -v logger >/dev/null 2>&1; then
+        nohup sh -c '/usr/bin/mfds-agent 2>&1 | logger -t mfds-agent' >/dev/null 2>&1 &
+    else
+        nohup /usr/bin/mfds-agent >/var/log/mfds-agent.log 2>&1 &
+    fi
     sleep 1
     echo "Starting mfds-ui (EGLFS KMS/DRM)..."
-    nohup /usr/bin/mfds-ui >/var/log/mfds-ui.log 2>&1 &
+    if command -v logger >/dev/null 2>&1; then
+        nohup sh -c '/usr/bin/mfds-ui 2>&1 | logger -t mfds-ui' >/dev/null 2>&1 &
+    else
+        nohup /usr/bin/mfds-ui >/var/log/mfds-ui.log 2>&1 &
+    fi
 }
 
 stop() {
@@ -206,6 +303,7 @@ esac
 exit 0
 INIT_EOF
     chmod +x /etc/init.d/mfds-kiosk
+    ln -snf /etc/init.d/mfds-kiosk /etc/rc5.d/S99mfds-kiosk 2>/dev/null || true
     /etc/init.d/mfds-kiosk restart
 fi
 REMOTE_START_EOF

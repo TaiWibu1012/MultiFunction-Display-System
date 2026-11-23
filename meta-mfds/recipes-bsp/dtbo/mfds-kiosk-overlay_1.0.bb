@@ -10,12 +10,12 @@ DEPENDS = "dtc-native"
 
 MFDS_REPO_DIR ?= "${TOPDIR}/.."
 
-SRC_URI = "file://${MFDS_REPO_DIR}/devicetree/mfds-kiosk-overlay.dts"
+SRC_URI = ""
 
 S = "${WORKDIR}"
 
 do_compile() {
-    dtc -@ -I dts -O dtb -o ${B}/mfds-kiosk-overlay.dtbo ${S}/mfds-kiosk-overlay.dts
+    dtc -@ -I dts -O dtb -o ${B}/mfds-kiosk-overlay.dtbo ${MFDS_REPO_DIR}/devicetree/mfds-kiosk-overlay.dts
 }
 
 do_install() {

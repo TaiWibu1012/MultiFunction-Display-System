@@ -209,9 +209,15 @@ void WeatherClient::onNetworkReply(QNetworkReply *reply)
         return;
     }
 
+    const bool changed = !m_latest.valid ||
+                         parsed.text != m_latest.text ||
+                         parsed.description != m_latest.description ||
+                         parsed.icon != m_latest.icon;
     m_latest = parsed;
     m_backoffMs = kInitialBackoffMs;
-    qInfo() << "[WeatherClient] Updated weather:" << m_latest.text << m_latest.description;
+    if (changed) {
+        qInfo() << "[WeatherClient] Updated weather:" << m_latest.text << m_latest.description;
+    }
     emit weatherUpdated(m_latest);
     scheduleNextFetch(kSuccessRefreshMs);
 }
