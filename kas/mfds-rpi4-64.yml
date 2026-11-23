@@ -15,9 +15,9 @@ repos:
     path: meta-mfds
 
   poky:
-    url: https://git.yoctoproject.org/poky
+    url: https://git.yoctoproject.org/poky.git
     branch: scarthgap
-    commit: 5b6f390264e3230f3d230607119516368995a7e6
+    commit: 9916b7471edd0e9a95d94364398c241d1c3bac33
     layers:
       meta:
       meta-poky:
@@ -26,27 +26,26 @@ repos:
   meta-openembedded:
     url: https://github.com/openembedded/meta-openembedded.git
     branch: scarthgap
-    commit: 360040c21593855d599b2a19015984312315a560
+    commit: 7eb94107580092f79ff1b639a87762fe6f96aa12
     layers:
       meta-oe:
       meta-networking:
       meta-python:
-      meta-multimedia:
 
   meta-raspberrypi:
     url: https://github.com/agherzan/meta-raspberrypi.git
     branch: scarthgap
-    commit: 6df7e028a2b7b2d8cab0745dc0ed2eebc3742a17
+    commit: 6ca1f75017cc5d5acdb8bb05634c4bc01fa049fd
 
   meta-qt6:
     url: https://code.qt.io/yocto/meta-qt6.git
     branch: "6.8"
-    commit: 9171654d75b563a8d8e63a970360a3f952718924
+    commit: 2a9a0070f652134e15df332918a012862bf34047
 
   meta-rauc:
     url: https://github.com/rauc/meta-rauc.git
     branch: scarthgap
-    commit: 6f8c08d86b68191e234942a21872503e6d687d34
+    commit: d63878f20eba7a85ecf53566e7a3377e78bb46ac
 
 bblayers_conf_header:
   standard: |

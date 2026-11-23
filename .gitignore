@@ -89,3 +89,10 @@ docs/academic/*.docx
 # Yocto externalsrc artifacts
 **/oe-logs/
 **/oe-workdir/
+
+# Kas workspace repos & build artifacts
+poky/
+meta-openembedded/
+meta-raspberrypi/
+meta-qt6/
+meta-rauc/
