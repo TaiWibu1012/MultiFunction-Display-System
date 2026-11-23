@@ -85,3 +85,7 @@ docs/academic/*.docx
 
 # Local AI Agent Symlink
 .agent
+
+# Yocto externalsrc artifacts
+**/oe-logs/
+**/oe-workdir/
