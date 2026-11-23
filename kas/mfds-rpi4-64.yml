@@ -60,6 +60,10 @@ local_conf_header:
     PACKAGE_CLASSES = "package_ipk"
     INHERIT += "rm_work"
     LICENSE_FLAGS_ACCEPTED = "synaptics-killswitch commercial"
+    BB_NUMBER_THREADS = "4"
+    PARALLEL_MAKE = "-j2"
+    BB_PRESSURE_MAX_MEMORY = "85"
+    KERNEL_DANGLING_FEATURES_WARN_ONLY = "1"
 
   rpi4-hardware: |
     ENABLE_UART = "1"
