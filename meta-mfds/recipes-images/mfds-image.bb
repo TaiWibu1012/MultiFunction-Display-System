@@ -2,12 +2,18 @@ SUMMARY = "MFDS Commercial Edge Kiosk Image (Read-Only SquashFS + RAUC A/B + Qt6
 DESCRIPTION = "Minimal production Linux image for Raspberry Pi 4 / CM4 running MFDS Kiosk with Read-Only SquashFS rootfs, RAUC A/B OTA updates, systemd hardware watchdog, and Qt 6.8 EGLFS KMS/DRM."
 LICENSE = "MIT"
 
-inherit core-image
+inherit core-image extrausers
 
 IMAGE_FEATURES += " \
     read-only-rootfs \
     splash \
     ssh-server-dropbear \
+    debug-tweaks \
+"
+
+# Set root password to "root" (sha-512 crypt hash)
+EXTRA_USERS_PARAMS = " \
+    usermod -p '\$6\$Qsq.a9thaNx7y.OT\$o7XTytBUzMh5B/rVZWtGGX/mr5dIMSVsvLV4oDusNCNl2YzI3Tk7McDRgb5ynk2x/vVrYPAVD8CIVlrw2QAya1' root; \
 "
 
 IMAGE_FSTYPES = "squashfs wic.bz2 wic.bmap"
