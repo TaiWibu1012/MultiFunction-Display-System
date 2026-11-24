@@ -1,0 +1,149 @@
+#!/bin/bash
+# ==============================================================================
+# Script: /usr/bin/wifi-up
+# Purpose: Quick & reliable Wi-Fi connection tool for MFDS Raspberry Pi 4 Kiosk
+# Usage:
+#   wifi-up "<SSID>" "<PASSWORD>"   # Connect to WPA2/WPA3 network
+#   wifi-up "<SSID>"                # Connect to open (no-password) network
+#   wifi-up                         # List available Wi-Fi networks & status
+#   wifi-up status                  # Show current connection & IP address
+# ==============================================================================
+
+set -e
+
+SSID="${1:-}"
+PSK="${2:-}"
+IFACE="${IFACE:-wlan0}"
+
+print_status() {
+    echo "=========================================================="
+    echo " MFDS Wi-Fi Interface Status ($IFACE) "
+    echo "=========================================================="
+    if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
+        nmcli -t -f active,ssid,bssid,signal,bars dev wifi 2>/dev/null | grep '^yes' || echo "Trạng thái: Chưa kết nối mạng Wi-Fi nào."
+        echo "----------------------------------------------------------"
+        ip -4 addr show "$IFACE" 2>/dev/null | grep "inet " || echo "Chưa có địa chỉ IPv4 trên $IFACE"
+    else
+        ip -4 addr show "$IFACE" 2>/dev/null || ip addr show "$IFACE"
+    fi
+    echo "=========================================================="
+}
+
+list_networks() {
+    echo "=========================================================="
+    echo " Quét danh sách Wi-Fi khả dụng quanh thiết bị: "
+    echo "=========================================================="
+    if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
+        nmcli dev wifi rescan 2>/dev/null || true
+        sleep 1
+        nmcli dev wifi list
+    else
+        iw dev "$IFACE" scan 2>/dev/null | grep "SSID:" || echo "Không thể quét Wi-Fi."
+    fi
+    echo "=========================================================="
+    echo "Cú pháp kết nối: wifi-up \"<TÊN_WIFI>\" \"<MẬT_KHẨU>\""
+}
+
+if [ -z "$SSID" ]; then
+    print_status
+    echo ""
+    list_networks
+    exit 0
+fi
+
+if [ "$SSID" = "status" ] || [ "$SSID" = "-s" ]; then
+    print_status
+    exit 0
+fi
+
+echo "=========================================================="
+echo " Đang kết nối tới Wi-Fi: \"$SSID\"..."
+echo "=========================================================="
+
+# 1. Preferred method: NetworkManager (nmcli)
+if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
+    nmcli device wifi rescan 2>/dev/null || true
+    sleep 1
+
+    # Remove existing connection profile for this SSID if any to avoid stale PSK conflict
+    nmcli connection delete "$SSID" 2>/dev/null || true
+
+    if [ -n "$PSK" ]; then
+        if nmcli device wifi connect "$SSID" password "$PSK"; then
+            echo "=========================================================="
+            echo "[THÀNH CÔNG] Đã kết nối Wi-Fi \"$SSID\" qua NetworkManager!"
+            ip -4 addr show "$IFACE" 2>/dev/null | grep "inet " || nmcli -p device show "$IFACE"
+            echo "=========================================================="
+            exit 0
+        fi
+    else
+        if nmcli device wifi connect "$SSID"; then
+            echo "=========================================================="
+            echo "[THÀNH CÔNG] Đã kết nối Wi-Fi mở \"$SSID\" qua NetworkManager!"
+            ip -4 addr show "$IFACE" 2>/dev/null | grep "inet " || nmcli -p device show "$IFACE"
+            echo "=========================================================="
+            exit 0
+        fi
+    fi
+    echo "[CẢNH BÁO] Kết nối qua NetworkManager thất bại. Thử chuyển sang chế độ dự phòng..."
+fi
+
+# 2. Fallback method: wpa_supplicant + udhcpc
+echo "[Dự phòng] Khởi động kết nối thủ công bằng wpa_supplicant..."
+killall wpa_supplicant 2>/dev/null || true
+for pid in $(pgrep -f "udhcpc.*$IFACE" 2>/dev/null || true); do
+    kill "$pid" 2>/dev/null || true
+done
+rm -f "/var/run/wpa_supplicant/$IFACE" 2>/dev/null || true
+
+ip link set "$IFACE" up 2>/dev/null || true
+
+TMP_WPA="/run/wpa_supplicant_${IFACE}.conf"
+if [ -n "$PSK" ]; then
+    if ! psk_block="$(wpa_passphrase "$SSID" "$PSK" 2>/dev/null)"; then
+        echo "[LỖI] Mật khẩu WPA2 không hợp lệ (phải từ 8 đến 63 ký tự)." >&2
+        exit 1
+    fi
+    {
+        echo "ctrl_interface=/var/run/wpa_supplicant"
+        echo "update_config=1"
+        printf '%s\n' "$psk_block" | grep -v '#psk='
+    } > "$TMP_WPA"
+else
+    cat <<EOF > "$TMP_WPA"
+ctrl_interface=/var/run/wpa_supplicant
+update_config=1
+network={
+    ssid="$SSID"
+    key_mgmt=NONE
+}
+EOF
+fi
+chmod 600 "$TMP_WPA"
+
+wpa_supplicant -B -i "$IFACE" -c "$TMP_WPA" 2>/dev/null || true
+
+i=0
+connected=0
+while [ "$i" -lt 15 ]; do
+    if wpa_cli -i "$IFACE" status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
+        connected=1
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+
+if [ "$connected" -ne 1 ]; then
+    echo "[LỖI] Quá thời gian chờ kết nối Wi-Fi (Kiểm tra lại SSID/Mật khẩu hoặc khoảng cách)." >&2
+    exit 1
+fi
+
+udhcpc -i "$IFACE" -R -b 2>/dev/null || true
+sleep 2
+
+echo "=========================================================="
+echo "[THÀNH CÔNG] Đã kết nối Wi-Fi \"$SSID\"!"
+ip -4 addr show "$IFACE" 2>/dev/null | grep "inet " || true
+echo "=========================================================="
+exit 0

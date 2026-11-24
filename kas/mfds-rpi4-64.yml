@@ -70,7 +70,7 @@ local_conf_header:
     DISABLE_SPLASH = "1"
     DISABLE_RPI_BOOT_LOGO = "1"
     VC4DTBO = "vc4-kms-v3d"
-    RPI_EXTRA_CONFIG = "\n# MFDS Kiosk Hardware Overlay\ndtoverlay=mfds-kiosk-overlay\ndtparam=watchdog=on\n"
+    RPI_EXTRA_CONFIG = "\n# MFDS Kiosk Hardware Overlay\ndtoverlay=mfds-kiosk-overlay\ndtparam=watchdog=on\nhdmi_force_hotplug=1\n"
     KERNEL_MODULE_AUTOLOAD:append = " mfds_ctrl"
 
   mfds-sources: |

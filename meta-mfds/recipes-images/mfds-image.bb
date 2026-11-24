@@ -41,15 +41,19 @@ IMAGE_INSTALL += " \
     ca-certificates \
     e2fsprogs-resize2fs \
     util-linux-mount \
+    wifi-up \
 "
 
 # Ensure /data mountpoint exists in the read-only SquashFS rootfs, mount LABEL=data,
-# and symlink /var/lib/mfds -> /data/mfds to avoid bind-mount races with systemd-tmpfiles
+# symlink /var/lib/mfds -> /data/mfds and persistent Wi-Fi connections
 mfds_prepare_data_mount() {
     install -d ${IMAGE_ROOTFS}/data
     install -d ${IMAGE_ROOTFS}/var/lib
     rm -rf ${IMAGE_ROOTFS}/var/lib/mfds
     ln -snf /data/mfds ${IMAGE_ROOTFS}/var/lib/mfds
+    install -d ${IMAGE_ROOTFS}/etc/NetworkManager
+    rm -rf ${IMAGE_ROOTFS}/etc/NetworkManager/system-connections
+    ln -snf /data/network/system-connections ${IMAGE_ROOTFS}/etc/NetworkManager/system-connections
     if ! grep -q "LABEL=data" ${IMAGE_ROOTFS}${sysconfdir}/fstab; then
         echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,nofail  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
     fi
