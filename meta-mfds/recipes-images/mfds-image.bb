@@ -55,7 +55,10 @@ mfds_prepare_data_mount() {
     rm -rf ${IMAGE_ROOTFS}/etc/NetworkManager/system-connections
     ln -snf /data/network/system-connections ${IMAGE_ROOTFS}/etc/NetworkManager/system-connections
     if ! grep -q "LABEL=data" ${IMAGE_ROOTFS}${sysconfdir}/fstab; then
-        echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,nofail  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
+        echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,x-systemd.before=systemd-tmpfiles-setup.service  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
+    fi
+    if [ ! -f ${IMAGE_ROOTFS}${sysconfdir}/fw_env.config ]; then
+        printf '/boot/uboot.env 0x0000 0x4000\n' > ${IMAGE_ROOTFS}${sysconfdir}/fw_env.config
     fi
 }
 

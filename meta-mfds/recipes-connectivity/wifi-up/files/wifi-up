@@ -19,13 +19,21 @@ print_status() {
     echo "=========================================================="
     echo " MFDS Wi-Fi Interface Status ($IFACE) "
     echo "=========================================================="
+    nm_active=""
     if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
-        nmcli -t -f active,ssid,bssid,signal,bars dev wifi 2>/dev/null | grep '^yes' || echo "Trạng thái: Chưa kết nối mạng Wi-Fi nào."
-        echo "----------------------------------------------------------"
-        ip -4 addr show "$IFACE" 2>/dev/null | grep "inet " || echo "Chưa có địa chỉ IPv4 trên $IFACE"
-    else
-        ip -4 addr show "$IFACE" 2>/dev/null || ip addr show "$IFACE"
+        nm_active="$(nmcli -t -f active,ssid,bssid,signal,bars dev wifi 2>/dev/null | grep '^yes' || true)"
     fi
+
+    if [ -n "$nm_active" ]; then
+        echo "$nm_active"
+    elif command -v wpa_cli >/dev/null 2>&1 && wpa_cli -i "$IFACE" status 2>/dev/null | grep -q "wpa_state=COMPLETED"; then
+        ssid_cur="$(wpa_cli -i "$IFACE" status 2>/dev/null | awk -F= '/^ssid=/{print $2}')"
+        echo "Trạng thái: Đã kết nối (wpa_supplicant) -> SSID: ${ssid_cur:-unknown}"
+    else
+        echo "Trạng thái: Chưa kết nối mạng Wi-Fi nào."
+    fi
+    echo "----------------------------------------------------------"
+    ip -4 addr show "$IFACE" 2>/dev/null | grep "inet " || echo "Chưa có địa chỉ IPv4 trên $IFACE"
     echo "=========================================================="
 }
 
@@ -35,7 +43,7 @@ list_networks() {
     echo "=========================================================="
     if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
         nmcli dev wifi rescan 2>/dev/null || true
-        sleep 1
+        sleep 3
         nmcli dev wifi list
     else
         iw dev "$IFACE" scan 2>/dev/null | grep "SSID:" || echo "Không thể quét Wi-Fi."
@@ -63,7 +71,15 @@ echo "=========================================================="
 # 1. Preferred method: NetworkManager (nmcli)
 if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
     nmcli device wifi rescan 2>/dev/null || true
-    sleep 1
+    # Wait up to 5s for BCM43455 Wi-Fi scan to populate the target SSID
+    scan_wait=0
+    while [ "$scan_wait" -lt 5 ]; do
+        if nmcli -t -f SSID dev wifi list 2>/dev/null | grep -Fxq "$SSID"; then
+            break
+        fi
+        sleep 1
+        scan_wait=$((scan_wait + 1))
+    done
 
     # Remove existing connection profile for this SSID if any to avoid stale PSK conflict
     nmcli connection delete "$SSID" 2>/dev/null || true
