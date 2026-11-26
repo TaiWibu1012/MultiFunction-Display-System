@@ -23,8 +23,8 @@ local_conf_header:
     WKS_FILE = "mfds-ab.wks.in"
     WKS_FILE_DEPENDS:append = " rpi-u-boot-scr mfds-kiosk-overlay"
 
-    # Instruct kernel cmdline to mount rootfs as squashfs
-    CMDLINE_ROOT_FSTYPE = "rootfstype=squashfs"
+    # Let U-Boot boot.scr dynamically set root=/dev/mmcblk0p2|3 rootfstype=squashfs rauc.slot=A|B
+    CMDLINE_ROOTFS = "rootwait"
 
     # Persistent /data partition mountpoint (mmcblk0p4)
     MFDS_DATA_PARTITION = "/dev/mmcblk0p4"

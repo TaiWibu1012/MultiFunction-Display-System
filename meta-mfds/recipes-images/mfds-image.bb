@@ -58,9 +58,6 @@ mfds_prepare_data_mount() {
     if ! grep -q "LABEL=data" ${IMAGE_ROOTFS}${sysconfdir}/fstab; then
         echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,x-systemd.before=systemd-tmpfiles-setup.service  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
     fi
-    if [ ! -f ${IMAGE_ROOTFS}${sysconfdir}/fw_env.config ]; then
-        printf '/boot/uboot.env 0x0000 0x4000\n' > ${IMAGE_ROOTFS}${sysconfdir}/fw_env.config
-    fi
 }
 
 ROOTFS_POSTPROCESS_COMMAND += "mfds_prepare_data_mount; "
