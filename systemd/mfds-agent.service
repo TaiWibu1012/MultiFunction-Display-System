@@ -14,6 +14,8 @@ SupplementaryGroups=mfds
 UMask=0002
 RuntimeDirectory=mfds
 RuntimeDirectoryMode=0775
+Environment=LANG=C.UTF-8
+Environment=LC_ALL=C.UTF-8
 Environment=MFDS_DATA_DIR=/var/lib/mfds
 Environment=MFDS_STATE_DIR=/run/mfds
 ExecStart=/usr/bin/mfds-agent

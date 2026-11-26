@@ -6,7 +6,6 @@ inherit core-image extrausers
 
 IMAGE_FEATURES += " \
     read-only-rootfs \
-    splash \
     ssh-server-dropbear \
     debug-tweaks \
 "
@@ -55,6 +54,15 @@ mfds_prepare_data_mount() {
     install -d ${IMAGE_ROOTFS}/etc/NetworkManager
     rm -rf ${IMAGE_ROOTFS}/etc/NetworkManager/system-connections
     ln -snf /data/network/system-connections ${IMAGE_ROOTFS}/etc/NetworkManager/system-connections
+    install -d ${IMAGE_ROOTFS}/var/log
+    rm -rf ${IMAGE_ROOTFS}/var/log/journal
+    ln -snf /data/log/journal ${IMAGE_ROOTFS}/var/log/journal
+    if [ -f ${IMAGE_ROOTFS}${sysconfdir}/default/dropbear ]; then
+        sed -i 's|^DROPBEAR_RSAKEY_DIR=.*|DROPBEAR_RSAKEY_DIR=/data/dropbear|' ${IMAGE_ROOTFS}${sysconfdir}/default/dropbear
+    fi
+    install -d ${IMAGE_ROOTFS}${sysconfdir}/systemd/system
+    ln -sf /dev/null ${IMAGE_ROOTFS}${sysconfdir}/systemd/system/systemd-networkd-wait-online.service
+    ln -sf /dev/null ${IMAGE_ROOTFS}${sysconfdir}/systemd/system/NetworkManager-wait-online.service
     if ! grep -q "LABEL=data" ${IMAGE_ROOTFS}${sysconfdir}/fstab; then
         echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,x-systemd.before=systemd-tmpfiles-setup.service  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
     fi

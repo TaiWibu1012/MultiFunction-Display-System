@@ -71,7 +71,7 @@ local_conf_header:
     DISABLE_RPI_BOOT_LOGO = "1"
     VC4DTBO = "vc4-kms-v3d"
     RPI_EXTRA_CONFIG = "\n# MFDS Kiosk Hardware Overlay\ndtoverlay=mfds-kiosk-overlay\ndtparam=watchdog=on\n"
-    CMDLINE:append = " vc4.force_hotplug=1"
+    CMDLINE:append = " vc4.force_hotplug=1 audit=0 loglevel=3"
     KERNEL_MODULE_AUTOLOAD:append = " mfds_ctrl"
 
   mfds-sources: |

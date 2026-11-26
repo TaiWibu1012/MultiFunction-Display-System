@@ -37,6 +37,8 @@ Thẻ nhớ microSD được chia cố định theo bảng phân vùng MBR (`msd
   * `/data/rauc` (`0755`, `root:root`) — chứa trạng thái cập nhật `rauc.status`.
   * `/data/network/system-connections` (`0700`, `root:root`) — được symlink từ `/etc/NetworkManager/system-connections`, lưu cấu hình Wi-Fi vĩnh viễn.
   * `/data/tailscale` (`0700`, `root:root`) — lưu khóa định danh Tailscale (`tailscaled.state`).
+  * `/data/dropbear` (`0700`, `root:root`) — lưu cố định SSH host key (`DROPBEAR_RSAKEY_DIR=/data/dropbear`) để không bị cảnh báo đổi key sau reboot.
+  * `/data/log/journal` (`2755`, `root:systemd-journal`) — symlink từ `/var/log/journal`, lưu `journald` persistent giới hạn tối đa `SystemMaxUse=32M` (chuẩn post-mortem, chống mòn thẻ).
 
 ---
 
@@ -90,8 +92,9 @@ Thẻ nhớ microSD được chia cố định theo bảng phân vùng MBR (`msd
 * **Tailscale (`1.104.7` - `tailscaled.service`):**
   * Tự nạp module nhân `tun` (`/etc/modules-load.d/tailscale.conf`).
   * Lưu state bền vững tại `/data/tailscale/tailscaled.state` — chỉ cần `tailscale up` 1 lần duy nhất, tự kết nối lại sau reboot/OTA.
-* **Dropbear SSH:** Lắng nghe cổng `22` qua `dropbear.socket` (`root / root`).
+* **Dropbear SSH:** Lắng nghe cổng `22` qua `dropbear.socket` (`root / root`), lưu host key cố định tại `/data/dropbear`.
 * **NTP (`chronyd`):** Tự động đồng bộ giờ chuẩn ngay khi có Internet (bắt buộc cho TLS của Open-Meteo và Tailscale).
+* **Tối ưu Fast Boot & Log Hygiene:** Đã tắt `psplash` (tránh timeout 90s với KMS), mask `systemd-networkd-wait-online` & `NetworkManager-wait-online` (tránh chờ mạng 120s), bật `audit=0 loglevel=3` (dọn sạch console `ttyS0`), và cấu hình `LANG=C.UTF-8` + `XDG_CACHE_HOME=/run/mfds-ui` (xóa sạch cảnh báo locale/fontconfig/shader cache).
 
 ---
 
@@ -168,6 +171,7 @@ killall -9 mfds-ui && sleep 3 && systemctl is-active mfds-ui.service
 
 | Ngày | Nội dung thay đổi | Commit / File liên quan |
 | :--- | :--- | :--- |
+| **2026-11-26** | Chuẩn hóa log công nghiệp (`journald` persistent 32MB trên `/data/log/journal`, `audit=0 loglevel=3`), rút ngắn boot (gỡ `splash`, mask `*-wait-online`), cố định SSH key tại `/data/dropbear`, thêm `LANG=C.UTF-8` & `XDG_CACHE_HOME=/run/mfds-ui`. | `journald.conf`, `mfds-image.bb`, `mfds-rpi4-64.yml`, `mfds-*.service` |
 | **2026-11-26** | Tách `/etc/fw_env.config` sang `libubootenv_%.bbappend`; chuyển `vc4.force_hotplug=1` & `CMDLINE_ROOTFS = "rootwait"` chuẩn KMS/RAUC. | `7fc17a2` |
 | **2026-11-26** | Tích hợp Tailscale `1.104.7` ARM64 với state bền vững tại `/data/tailscale`. | `833a441` |
 | **2026-11-26** | Tắt USB trong U-Boot (`disable-usb.cfg`) tránh treo VL805 xHCI (`Host not halted`); sửa thứ tự mount `/data` trước `tmpfiles`; cải thiện `wifi-up`. | `eb88a24` |
