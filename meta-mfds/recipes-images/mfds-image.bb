@@ -42,6 +42,7 @@ IMAGE_INSTALL += " \
     e2fsprogs-resize2fs \
     util-linux-mount \
     wifi-up \
+    tailscale \
 "
 
 # Ensure /data mountpoint exists in the read-only SquashFS rootfs, mount LABEL=data,
