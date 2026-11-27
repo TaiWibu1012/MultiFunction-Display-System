@@ -77,8 +77,9 @@ tmp/
 *.bak
 *.tmp
 
-# Large Binary Academic Documents (kept safely locally in docs/academic/)
-docs/academic/*.docx
+# Personal / academic docs (kept locally, excluded from GitHub; keep data_sample.json & data_schema.json)
+docs/*.md
+docs/academic/
 
 # Signed OTA Bundles
 *.raucb
@@ -86,9 +87,9 @@ docs/academic/*.docx
 # Local AI Agent Symlink
 .agent
 
-# Yocto externalsrc artifacts
-**/oe-logs/
-**/oe-workdir/
+# Yocto externalsrc artifacts (symlinks and directories)
+oe-logs
+oe-workdir
 
 # Kas workspace repos & build artifacts
 poky/
