@@ -62,8 +62,6 @@ Unlike desktop-derived kiosks running X11/Wayland as `root`, MFDS boots directly
 +-----------------------------------------------------------------------------+
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete system architecture blueprint and inter-core interface contracts.
-
 ### Key Engineering Highlights
 
 | Domain | Commercial Implementation |
@@ -108,9 +106,9 @@ MultiFunction-Display-System/
 │   ├── agent/                      # [Core 4] Edge Sync & Sysfs Telemetry Daemon (C++17/Qt6)
 │   └── ui/                         # [Core 5] Unprivileged Qt 6.8 QML Kiosk UI (EGLFS)
 │
-├── scripts/                        # Cross-SDK build, atomic deploy & target utility scripts
-├── docs/                           # Architecture blueprint, JSON Schema contract & ledger
-├── OS/                             # Block-map metadata (.wic.bmap) & bmaptool flash guide
+├── scripts/                        # Atomic deploy & live CMS update helper scripts
+├── docs/                           # JSON Schema contract & baseline sample payload
+├── OS/                             # bmaptool flashing guide
 └── tests/                          # Host CTest C++ unit tests, Atomic IPC & full test suite
 ```
 
@@ -124,25 +122,10 @@ MultiFunction-Display-System/
 pip3 install kas
 
 # Build Read-Only SquashFS + RAUC A/B image for Raspberry Pi 4 (64-bit)
-kas build kas/mfds-rpi4-64.yml:kas/mfds-rauc.yml
+kas build kas/mfds-rauc.yml
 ```
 
 See [OS/README.md](OS/README.md) for flashing instructions using `bmaptool`.
-
-### 4.2. Cross-Compile Full Stack via Yocto Qt6 SDK
-
-```bash
-# Uses default /opt/poky/5.0.19-pi4-64/... or override with SDK_ENV
-./scripts/build_all.sh
-
-# Or build only the kernel module & Device Tree overlay
-./scripts/build_driver.sh
-```
-
-Artifacts produced:
-- `src/driver/mfds_ctrl.ko`
-- `devicetree/mfds-kiosk-overlay.dtbo`
-- `src/agent/build/mfds-agent`
 - `src/ui/build/mfds-ui`
 
 ### 4.3. Deploy to Raspberry Pi 4 Target
@@ -210,9 +193,7 @@ To maintain engineering transparency, the table below distinguishes what is **au
 
 ### Scaffolded for Full Yocto Target Bring-Up (Known Limitations)
 - **RAUC A/B U-Boot Boot Script & PKI Keyring:** `kas/mfds-rauc.yml`, `meta-mfds/wic/mfds-ab.wks.in`, `rauc-conf.bbappend`, and `mfds-bundle.bb` provide the complete layer scaffolding, but production A/B rollback requires provisioning device-specific signing keys (`ca.cert.pem` / `key.pem`) and verifying the `boot.scr` U-Boot slot-switching script during a full `kas build` hardware bring-up.
-- **Physical HDMI DPMS vs. QML Blackout Overlay:** Pressing the GPIO 17 button immediately activates a full-screen `#000000` QML blackout overlay and pauses GPU marquee animations and 30s timers to prevent burn-in. Cutting physical HDMI TMDS signal power from unprivileged `mfds-ui` via `QPlatformScreen::setPowerState` / `vcgencmd` requires delegating DPMS ioctls or running `scripts/screen_control.sh` via a privileged helper.
-
-For a complete Vietnamese step-by-step Raspberry Pi 4 flashing and hardware verification walkthrough, see [docs/HUONG_DAN_NAP_VA_TEST_TREN_PI4.md](docs/HUONG_DAN_NAP_VA_TEST_TREN_PI4.md).
+- **Physical HDMI DPMS vs. QML Blackout Overlay:** Pressing the GPIO 17 button immediately activates a full-screen `#000000` QML blackout overlay and pauses GPU marquee animations and 30s timers to prevent burn-in. Cutting physical HDMI TMDS signal power from unprivileged `mfds-ui` via `QPlatformScreen::setPowerState` / `vcgencmd` requires delegating DPMS ioctls via a privileged helper.
 
 ---
 
