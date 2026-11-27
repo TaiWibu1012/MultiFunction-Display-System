@@ -40,9 +40,15 @@ echo " Deploying MFDS to Raspberry Pi 4 ($TARGET_USER@$TARGET_IP) "
 echo " Mode: $MODE"
 echo "=========================================================="
 
-# 1. Cross-compile all artifacts (driver, dtbo, mfds-agent, mfds-ui)
-echo "[Step 1/4] Building MFDS full stack..."
-"$SCRIPT_DIR/build_all.sh"
+# 1. Verify pre-built artifacts exist before transferring
+echo "[Step 1/4] Verifying pre-built MFDS artifacts..."
+for artifact in "$UI_BIN_LOCAL" "$AGENT_BIN_LOCAL" "$DRIVER_KO_LOCAL" "$DTBO_LOCAL"; do
+    if [ ! -f "$artifact" ]; then
+        echo "[ERROR] Missing artifact: $artifact" >&2
+        echo "Build the image/artifacts first (e.g., via 'kas build kas/mfds-rauc.yml')." >&2
+        exit 1
+    fi
+done
 
 # 2. Prepare target filesystem & transfer artifacts atomically
 echo "[Step 2/4] Preparing target and transferring binaries, driver, overlay & configs..."

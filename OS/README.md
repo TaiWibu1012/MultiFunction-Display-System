@@ -11,7 +11,7 @@ Large binary `.wic` / `.wic.bz2` disk images are excluded from Git (see `.gitign
 pip3 install kas
 
 # Build Read-Only SquashFS + RAUC A/B image for Raspberry Pi 4 (64-bit)
-kas build kas/mfds-rpi4-64.yml:kas/mfds-rauc.yml
+kas build kas/mfds-rauc.yml
 ```
 
 Build outputs are placed under `build/tmp/deploy/images/raspberrypi4-64/`:
@@ -41,5 +41,3 @@ sudo bmaptool copy \
     mfds-image-raspberrypi4-64.rootfs.wic.bz2 \
     /dev/sdX
 ```
-
-> **Note:** `core-image-minimal-raspberrypi4-64.rootfs.wic.bmap` is retained as the legacy baseline block map from Phase 1 bring-up.
