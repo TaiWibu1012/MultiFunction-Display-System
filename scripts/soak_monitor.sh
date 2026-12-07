@@ -35,12 +35,16 @@ if [ ! -f "$OUT_CSV" ]; then
 fi
 
 read_cpu_stat() {
-    awk '/^cpu / {
+    cpu_line="$(awk '/^cpu / {
         idle = $5 + $6;
         total = $2 + $3 + $4 + $5 + $6 + $7 + $8 + $9;
         print total, idle;
         exit;
-    }' /proc/stat
+    }' /proc/stat)"
+    CPU_TOTAL="${cpu_line%% *}"
+    CPU_IDLE="${cpu_line##* }"
+    [ -n "$CPU_TOTAL" ] || CPU_TOTAL=0
+    [ -n "$CPU_IDLE" ] || CPU_IDLE=0
 }
 
 read_soc_temp_c() {
@@ -61,13 +65,13 @@ read_proc_metrics() {
     proc_name="$1"
     pid="$(pidof "$proc_name" 2>/dev/null | awk '{print $1}')"
     if [ -n "$pid" ] && [ -r "/proc/$pid/status" ]; then
-        rss="$(awk '/^VmRSS:/ {print $2; exit}' "/proc/$pid/status" 2>/dev/null || echo 0)"
-        [ -n "$rss" ] || rss=0
-        fds="$(ls -1 "/proc/$pid/fd" 2>/dev/null | wc -l | awk '{print $1}')"
-        [ -n "$fds" ] || fds=0
-        echo "$rss $fds"
+        PROC_RSS="$(awk '/^VmRSS:/ {print $2; exit}' "/proc/$pid/status" 2>/dev/null || echo 0)"
+        [ -n "$PROC_RSS" ] || PROC_RSS=0
+        PROC_FDS="$(find "/proc/$pid/fd" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | awk '{print $1}')"
+        [ -n "$PROC_FDS" ] || PROC_FDS=0
     else
-        echo "0 0"
+        PROC_RSS=0
+        PROC_FDS=0
     fi
 }
 
@@ -81,9 +85,9 @@ read_restarts() {
 }
 
 # Initial CPU baseline for delta calculation
-set -- $(read_cpu_stat)
-PREV_TOTAL="${1:-0}"
-PREV_IDLE="${2:-0}"
+read_cpu_stat
+PREV_TOTAL="$CPU_TOTAL"
+PREV_IDLE="$CPU_IDLE"
 
 echo "[mfds-soak] Started: duration=${DURATION_HOURS}h, interval=${INTERVAL_SEC}s, loops=${TOTAL_LOOPS}, out=${OUT_CSV}"
 
@@ -97,9 +101,9 @@ while [ "$i" -le "$TOTAL_LOOPS" ] && [ "$STOP_REQ" -eq 0 ]; do
     SOC_TEMP="$(read_soc_temp_c)"
 
     # CPU % delta over the interval
-    set -- $(read_cpu_stat)
-    CUR_TOTAL="${1:-0}"
-    CUR_IDLE="${2:-0}"
+    read_cpu_stat
+    CUR_TOTAL="$CPU_TOTAL"
+    CUR_IDLE="$CPU_IDLE"
     CPU_PCT="$(awk -v ct="$CUR_TOTAL" -v pt="$PREV_TOTAL" -v ci="$CUR_IDLE" -v pi="$PREV_IDLE" '
         BEGIN {
             dt = ct - pt;
@@ -125,18 +129,19 @@ while [ "$i" -le "$TOTAL_LOOPS" ] && [ "$STOP_REQ" -eq 0 ]; do
             used = total - avail;
             printf "%.1f %.1f", avail / 1024.0, used / 1024.0;
         }' /proc/meminfo)"
-    set -- $MEM_PAIR
-    MEM_AVAIL_MB="${1:-0.0}"
-    MEM_USED_MB="${2:-0.0}"
+    MEM_AVAIL_MB="${MEM_PAIR%% *}"
+    MEM_USED_MB="${MEM_PAIR##* }"
+    [ -n "$MEM_AVAIL_MB" ] || MEM_AVAIL_MB="0.0"
+    [ -n "$MEM_USED_MB" ] || MEM_USED_MB="0.0"
 
-    set -- $(read_proc_metrics "mfds-ui")
-    UI_RSS_KB="${1:-0}"
-    UI_FDS="${2:-0}"
+    read_proc_metrics "mfds-ui"
+    UI_RSS_KB="$PROC_RSS"
+    UI_FDS="$PROC_FDS"
     UI_RESTARTS="$(read_restarts "mfds-ui.service")"
 
-    set -- $(read_proc_metrics "mfds-agent")
-    AGENT_RSS_KB="${1:-0}"
-    AGENT_FDS="${2:-0}"
+    read_proc_metrics "mfds-agent"
+    AGENT_RSS_KB="$PROC_RSS"
+    AGENT_FDS="$PROC_FDS"
     AGENT_RESTARTS="$(read_restarts "mfds-agent.service")"
 
     SCREEN_POWER="$(cat "$SYSFS_MFDS/screen_power" 2>/dev/null || echo 1)"
