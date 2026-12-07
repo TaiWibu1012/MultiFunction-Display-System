@@ -2,7 +2,7 @@
 Description=Tailscale node agent
 Documentation=https://tailscale.com/kb/
 Wants=network-pre.target
-After=network-pre.target systemd-tmpfiles-setup.service NetworkManager.service
+After=network-pre.target systemd-tmpfiles-setup.service NetworkManager.service chronyd.service
 StartLimitIntervalSec=0
 StartLimitBurst=0
 

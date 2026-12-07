@@ -1,0 +1,69 @@
+#!/bin/sh
+# ==============================================================================
+# NetworkManager Dispatcher: /etc/NetworkManager/dispatcher.d/99-mfds-time-tailscale
+# Purpose: Force immediate wall-clock sync (chronyd + HTTP Date fallback) when
+#          wlan0/eth0 comes up, then ensure tailscaled connects cleanly without
+#          x509 certificate clock-skew errors on RTC-less Raspberry Pi 4.
+# ==============================================================================
+
+IFACE="${1:-}"
+ACTION="${2:-}"
+
+case "$IFACE" in
+    ""|lo|tailscale0)
+        exit 0
+        ;;
+esac
+
+case "$ACTION" in
+    up|dhcp4-change)
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+# 1. Ask chronyd to go online and step the clock immediately
+if command -v chronyc >/dev/null 2>&1; then
+    chronyc -a online >/dev/null 2>&1 || true
+    chronyc -a burst 4/4 >/dev/null 2>&1 || true
+    sleep 2
+    chronyc -a makestep >/dev/null 2>&1 || true
+fi
+
+# 2. Fallback: if system year is still stale (< 2026, e.g. UDP 123 blocked),
+#    extract the Date header over plain HTTP and step the UTC clock.
+CURRENT_YEAR="$(date -u +%Y 2>/dev/null || echo 1970)"
+if [ "$CURRENT_YEAR" -lt 2026 ] && command -v wget >/dev/null 2>&1; then
+    HTTP_DATE="$(wget -S --spider -T 5 -O /dev/null http://connectivitycheck.gstatic.com/generate_204 2>&1 | \
+        awk '
+            BEGIN {
+                m["Jan"]="01"; m["Feb"]="02"; m["Mar"]="03"; m["Apr"]="04";
+                m["May"]="05"; m["Jun"]="06"; m["Jul"]="07"; m["Aug"]="08";
+                m["Sep"]="09"; m["Oct"]="10"; m["Nov"]="11"; m["Dec"]="12";
+            }
+            /^[[:space:]]*[Dd]ate:/ {
+                # Example: Date: Sat, 05 Dec 2026 07:55:00 GMT
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^[0-9]{2}$/ && $(i+1) in m && $(i+2) ~ /^[0-9]{4}$/ && $(i+3) ~ /^[0-9]{2}:[0-9]{2}:[0-9]{2}$/) {
+                        printf "%s-%s-%s %s\n", $(i+2), m[$(i+1)], $i, $(i+3);
+                        exit;
+                    }
+                }
+            }
+        ')"
+    if [ -n "$HTTP_DATE" ]; then
+        date -u -s "$HTTP_DATE" >/dev/null 2>&1 || true
+    fi
+fi
+
+# 3. If tailscaled has not acquired a Tailscale IPv4 yet, restart it so it
+#    retries controlplane.tailscale.com immediately with the synced clock.
+if command -v tailscale >/dev/null 2>&1; then
+    if ! tailscale ip -4 >/dev/null 2>&1; then
+        systemctl restart tailscaled.service >/dev/null 2>&1 || true
+    fi
+    tailscale set --accept-dns=false >/dev/null 2>&1 || true
+fi
+
+exit 0

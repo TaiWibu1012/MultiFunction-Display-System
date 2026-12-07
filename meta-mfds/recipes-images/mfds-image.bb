@@ -35,6 +35,9 @@ IMAGE_INSTALL += " \
     rauc \
     libubootenv-bin \
     chrony \
+    chronyc \
+    tzdata-core \
+    tzdata-asia \
     networkmanager \
     networkmanager-nmcli \
     ca-certificates \
@@ -63,9 +66,8 @@ mfds_prepare_data_mount() {
     install -d ${IMAGE_ROOTFS}${sysconfdir}/systemd/system
     ln -sf /dev/null ${IMAGE_ROOTFS}${sysconfdir}/systemd/system/systemd-networkd-wait-online.service
     ln -sf /dev/null ${IMAGE_ROOTFS}${sysconfdir}/systemd/system/NetworkManager-wait-online.service
-    if ! grep -q "LABEL=data" ${IMAGE_ROOTFS}${sysconfdir}/fstab; then
-        echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,x-systemd.before=systemd-tmpfiles-setup.service  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
-    fi
+    sed -i '\|[[:space:]]/data[[:space:]]|d' ${IMAGE_ROOTFS}${sysconfdir}/fstab
+    echo "LABEL=data  /data  ext4  defaults,noatime,nodev,nosuid,x-systemd.before=systemd-tmpfiles-setup.service  0  2" >> ${IMAGE_ROOTFS}${sysconfdir}/fstab
 }
 
 ROOTFS_POSTPROCESS_COMMAND += "mfds_prepare_data_mount; "

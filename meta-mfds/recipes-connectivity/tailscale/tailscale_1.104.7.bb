@@ -7,6 +7,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/BSD-3-Clause;md5=550794465ba0ec
 SRC_URI = " \
     https://pkgs.tailscale.com/stable/tailscale_${PV}_arm64.tgz;name=ts \
     file://tailscaled.service \
+    file://99-mfds-time-tailscale \
 "
 SRC_URI[ts.sha256sum] = "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484"
 
@@ -37,6 +38,9 @@ do_install() {
 
     install -d ${D}${sysconfdir}/modules-load.d
     printf 'tun\n' > ${D}${sysconfdir}/modules-load.d/tailscale.conf
+
+    install -d ${D}${sysconfdir}/NetworkManager/dispatcher.d
+    install -m 0755 ${WORKDIR}/99-mfds-time-tailscale ${D}${sysconfdir}/NetworkManager/dispatcher.d/99-mfds-time-tailscale
 }
 
 FILES:${PN} += " \
@@ -44,4 +48,5 @@ FILES:${PN} += " \
     ${sbindir}/tailscaled \
     ${systemd_system_unitdir}/tailscaled.service \
     ${sysconfdir}/modules-load.d/tailscale.conf \
+    ${sysconfdir}/NetworkManager/dispatcher.d/99-mfds-time-tailscale \
 "
