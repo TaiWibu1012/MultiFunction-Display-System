@@ -22,6 +22,7 @@ public:
     bool notifyStopping() const;
 
     bool isSocketConfigured() const;
+    int pingIntervalMs() const { return m_pingIntervalMs; }
     int missedHeartbeatCycles() const { return m_missedHeartbeatCycles.load(std::memory_order_relaxed); }
     bool renderHeartbeat() const { return m_renderHeartbeat.load(std::memory_order_relaxed); }
     bool dataHeartbeat() const { return m_dataHeartbeat.load(std::memory_order_relaxed); }

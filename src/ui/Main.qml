@@ -61,6 +61,7 @@ Window {
     }
 
     ColumnLayout {
+        visible: standbyOverlay.opacity < 1.0
         anchors.fill: parent
         anchors.leftMargin: Math.round(rootWindow.width * 0.015)
         anchors.rightMargin: Math.round(rootWindow.width * 0.015)
@@ -99,7 +100,7 @@ Window {
                             width: 10
                             height: 10
                             radius: 5
-                            color: dataManager.screenPower ? "#22c55e" : "#f59e0b"
+                            color: (typeof dataManager === "undefined" || dataManager.screenPower) ? "#22c55e" : "#f59e0b"
                         }
                         Text {
                             text: "MFDS KIOSK"
@@ -190,10 +191,11 @@ Window {
                     }
                 }
 
-                // Digital Clock Widget (Synced with Vietnam Time UTC+7 via chronyd)
+                // Digital Clock Widget (Synced with system local time via chronyd)
                 ClockWidget {
                     Layout.preferredWidth: 220
                     Layout.preferredHeight: Math.max(52, Math.round(rootWindow.height * 0.08))
+                    active: typeof dataManager === "undefined" || dataManager.screenPower
                 }
             }
         }
@@ -237,7 +239,8 @@ Window {
                                 Layout.fillWidth: true
                             }
                             Text {
-                                text: "Node ID: " + dataManager.deviceName
+                                text: "Node ID: " + ((typeof dataManager !== "undefined" && dataManager.deviceName !== "")
+                                                     ? dataManager.deviceName : "MFDS-Display-01")
                                 font.pixelSize: 11
                                 font.bold: true
                                 color: "#4A9782"
@@ -292,7 +295,15 @@ Window {
                                     anchors.margins: 8
                                     spacing: 2
                                     Text { text: "TRẠM HIỂN THỊ MFDS"; font.pixelSize: 10; font.bold: true; color: "#16a34a" }
-                                    Text { text: dataManager.location; font.pixelSize: 14; font.bold: true; color: "#004030"; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text {
+                                        text: (typeof dataManager !== "undefined" && dataManager.location !== "")
+                                              ? dataManager.location : "Trung Tâm Điều Hành Hệ Thống"
+                                        font.pixelSize: 14
+                                        font.bold: true
+                                        color: "#004030"
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
                                     Text { text: "Tần số: 60 FPS • EGLFS KMS"; font.pixelSize: 10; color: "#64748b"; elide: Text.ElideRight; Layout.fillWidth: true }
                                 }
                             }
@@ -324,7 +335,7 @@ Window {
                                 Layout.fillWidth: true
                             }
                             Text {
-                                text: (dataManager.notices ? dataManager.notices.length : 0) + " bản tin"
+                                text: ((typeof dataManager !== "undefined" && dataManager.notices) ? dataManager.notices.length : 0) + " bản tin"
                                 font.pixelSize: 11
                                 color: "#4A9782"
                             }
@@ -336,7 +347,7 @@ Window {
                             Layout.fillHeight: true
                             clip: true
                             spacing: 6
-                            model: dataManager.notices
+                            model: (typeof dataManager !== "undefined") ? dataManager.notices : []
 
                             delegate: Rectangle {
                                 width: noticeListView.width
@@ -430,7 +441,7 @@ Window {
                             Layout.fillHeight: true
                             clip: true
                             spacing: 6
-                            model: dataManager.schedules
+                            model: (typeof dataManager !== "undefined") ? dataManager.schedules : []
 
                             delegate: Rectangle {
                                 width: schedListView.width
@@ -562,7 +573,7 @@ Window {
                                         color: "#16a34a"
                                     }
                                     Text {
-                                        text: "WD: " + dataManager.watchdogStatus
+                                        text: "WD: " + ((typeof dataManager !== "undefined") ? dataManager.watchdogStatus : "systemd (15s)")
                                         font.pixelSize: 11
                                         font.bold: true
                                         color: "#16a34a"
@@ -571,17 +582,19 @@ Window {
                                     }
                                 }
                                 Text {
-                                    text: "◆ IPC: " + dataManager.ipcStatus
+                                    text: "◆ IPC: " + ((typeof dataManager !== "undefined") ? dataManager.ipcStatus : "Inotify Active")
                                     font.pixelSize: 11
                                     color: "#0284c7"
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
                                 Text {
-                                    text: (dataManager.socTempC > 75.0 ? "▲ SoC: " : "● SoC: ") + dataManager.socTempText
+                                    readonly property double socTemp: (typeof dataManager !== "undefined") ? dataManager.socTempC : 0.0
+                                    readonly property string socText: (typeof dataManager !== "undefined") ? dataManager.socTempText : "--°C"
+                                    text: (socTemp > 75.0 ? "▲ SoC: " : "● SoC: ") + socText
                                     font.pixelSize: 11
-                                    font.bold: dataManager.socTempC > 75.0
-                                    color: dataManager.socTempC > 75.0 ? "#dc2626" : "#4A9782"
+                                    font.bold: socTemp > 75.0
+                                    color: socTemp > 75.0 ? "#dc2626" : "#4A9782"
                                 }
                             }
                         }
@@ -596,7 +609,7 @@ Window {
         NewsBanner {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(40, Math.round(rootWindow.height * 0.065))
-            active: dataManager.screenPower
+            active: typeof dataManager === "undefined" || dataManager.screenPower
         }
     }
 

@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -145,18 +146,20 @@ int main(int argc, char *argv[])
         drainSocket(serverFd);
         SystemdNotifier notifier(5000);
         std::atomic<bool> running{true};
+        std::atomic<std::uint64_t> renderBeats{0};
+        std::atomic<std::uint64_t> dataBeats{0};
 
         std::thread renderThread([&]() {
             while (running.load(std::memory_order_relaxed)) {
                 notifier.feedRenderHeartbeat();
-                std::this_thread::yield();
+                renderBeats.fetch_add(1, std::memory_order_release);
             }
         });
 
         std::thread dataThread([&]() {
             while (running.load(std::memory_order_relaxed)) {
                 notifier.feedDataHeartbeat();
-                std::this_thread::yield();
+                dataBeats.fetch_add(1, std::memory_order_release);
             }
         });
 
@@ -166,13 +169,65 @@ int main(int argc, char *argv[])
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
 
+        // Wait for at least two full feed cycles on both worker threads after the burst
+        // so one final ping() deterministically observes fresh render + data heartbeats.
+        const std::uint64_t rSnap = renderBeats.load(std::memory_order_acquire);
+        const std::uint64_t dSnap = dataBeats.load(std::memory_order_acquire);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ((renderBeats.load(std::memory_order_acquire) < rSnap + 2 ||
+                dataBeats.load(std::memory_order_acquire) < dSnap + 2) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        REQUIRE(renderBeats.load(std::memory_order_acquire) >= rSnap + 2);
+        REQUIRE(dataBeats.load(std::memory_order_acquire) >= dSnap + 2);
+
+        notifier.ping();
+        drainSocket(serverFd);
+
         running.store(false, std::memory_order_relaxed);
         renderThread.join();
         dataThread.join();
 
         REQUIRE(notifier.isWatchdogHealthy());
+        REQUIRE(notifier.missedHeartbeatCycles() == 0);
         std::cout << "  [PASS] Test 3: Multi-threaded concurrent heartbeat feeding passed (1,000 pings)."
                   << std::endl;
+    }
+
+    // Test 4: SdNotify delegation & WATCHDOG_PID / WATCHDOG_USEC interval resolution
+    {
+        REQUIRE(::setenv("WATCHDOG_USEC", "6000000", 1) == 0);
+        REQUIRE(::unsetenv("WATCHDOG_PID") == 0);
+        {
+            SystemdNotifier n(10000);
+            REQUIRE(n.pingIntervalMs() == 3000);
+        }
+
+        const std::string selfPid = std::to_string(::getpid());
+        REQUIRE(::setenv("WATCHDOG_PID", selfPid.c_str(), 1) == 0);
+        {
+            SystemdNotifier n(10000);
+            REQUIRE(n.pingIntervalMs() == 3000);
+        }
+
+        const std::string otherPid = std::to_string(::getpid() + 100000);
+        REQUIRE(::setenv("WATCHDOG_PID", otherPid.c_str(), 1) == 0);
+        {
+            SystemdNotifier n(10000);
+            REQUIRE(n.pingIntervalMs() == 10000);
+        }
+
+        REQUIRE(::unsetenv("NOTIFY_SOCKET") == 0);
+        {
+            SystemdNotifier n(5000);
+            REQUIRE(!n.isSocketConfigured());
+            REQUIRE(!n.notifyReady());
+        }
+
+        REQUIRE(::unsetenv("WATCHDOG_PID") == 0);
+        REQUIRE(::unsetenv("WATCHDOG_USEC") == 0);
+        std::cout << "  [PASS] Test 4: SdNotify delegation & WATCHDOG_PID/WATCHDOG_USEC verified." << std::endl;
     }
 
     ::close(serverFd);

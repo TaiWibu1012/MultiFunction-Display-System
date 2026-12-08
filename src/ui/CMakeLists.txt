@@ -4,12 +4,20 @@ project(mfds-ui VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Quick Qml)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
-qt_standard_project_setup()
-qt_policy(SET QTP0001 NEW)
-qt_policy(SET QTP0004 OLD)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Quick Qml)
+
+if(Qt6_VERSION VERSION_GREATER_EQUAL "6.3.0")
+    qt_standard_project_setup()
+endif()
+if(Qt6_VERSION VERSION_GREATER_EQUAL "6.5.0")
+    qt_policy(SET QTP0001 NEW)
+    qt_policy(SET QTP0004 OLD)
+endif()
 
 qt_add_executable(mfds-ui
     main.cpp
@@ -17,6 +25,13 @@ qt_add_executable(mfds-ui
     DataManager.cpp
     SystemdNotifier.hpp
     SystemdNotifier.cpp
+    ../common/SdNotify.hpp
+    ../common/SdNotify.cpp
+)
+
+target_include_directories(mfds-ui PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common
 )
 
 qt_add_qml_module(mfds-ui
@@ -31,7 +46,6 @@ qt_add_qml_module(mfds-ui
         assets/fonts/BeVietnamPro-Regular.ttf
         assets/fonts/BeVietnamPro-SemiBold.ttf
         assets/fonts/BeVietnamPro-Bold.ttf
-        assets/full_size_logo_fce.png
 )
 
 target_link_libraries(mfds-ui PRIVATE

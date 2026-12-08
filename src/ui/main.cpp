@@ -31,8 +31,7 @@ static void posixSignalHandler(int sig)
 
 int main(int argc, char *argv[])
 {
-    // Enforce Vietnam Timezone (UTC+7 / ICT) across C runtime and Qt
-    qputenv("TZ", "ICT-7");
+    // Initialize C runtime timezone from OS (/etc/localtime or TZ environment)
     ::tzset();
 
     // Default to native KMS/DRM (Direct HDMI via EGLFS)
@@ -110,18 +109,21 @@ int main(int argc, char *argv[])
 
     const QUrl url(QStringLiteral("qrc:/qt/qml/MultiFunctionDisplay/Main.qml"));
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
         &app, []() {
             qCritical() << "[Main] FATAL: Failed to instantiate QML root object!";
             QCoreApplication::exit(-1);
         },
         Qt::QueuedConnection);
+#endif
 
     // Hook frameSwapped to feed render heartbeat during active EGLFS rendering
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
                      &app, [&systemdNotifier, &mainWindow](QObject *object, const QUrl &objUrl) {
         if (!object) {
             qCritical() << "[Main] Object creation failed for:" << objUrl;
+            QCoreApplication::exit(-1);
             return;
         }
         qInfo() << "[Main] QML root object loaded successfully:" << objUrl;
@@ -139,10 +141,12 @@ int main(int argc, char *argv[])
 
     // Load Main QML
     engine.load(url);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     if (engine.rootObjects().isEmpty()) {
         qWarning() << "[Main] Direct QRC load returned no root objects. Attempting loadFromModule...";
         engine.loadFromModule("MultiFunctionDisplay", "Main");
     }
+#endif
 
     // Execute application event loop
     const int exitCode = app.exec();

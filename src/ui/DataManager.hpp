@@ -8,10 +8,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QFile>
+#include <QSocketNotifier>
 #include <QTimer>
 #include <QDebug>
 #include <QThreadPool>
-#include <QPointer>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
 
 class DataManager : public QObject
 {
@@ -81,6 +85,7 @@ private slots:
     void checkWatcherHealth();
     void applyParsedData(const QJsonObject &root, bool success);
     void applyParsedState(const QJsonObject &root);
+    void processPendingIo();
 
 private:
     static QString resolveCanonicalPath();
@@ -105,6 +110,29 @@ private:
     QTimer m_debounceTimer;
     QTimer m_stateDebounceTimer;
     QTimer m_healthTimer;
+    struct PendingIo {
+        std::mutex mutex;
+        bool hasDataResult{false};
+        bool dataOpenError{false};
+        bool dataOversized{false};
+        qint64 dataOversizedBytes{0};
+        bool dataEmpty{false};
+        QString dataParseError;
+        QJsonObject dataRoot;
+        bool hasStateResult{false};
+        bool stateOpenError{false};
+        bool stateOversized{false};
+        qint64 stateOversizedBytes{0};
+        bool stateEmpty{false};
+        QString stateParseError;
+        QJsonObject stateRoot;
+    };
+
+    QThreadPool m_ioPool;
+    int m_ioNotifyPipe[2]{-1, -1};
+    QSocketNotifier *m_ioNotifier{nullptr};
+    std::shared_ptr<std::atomic<bool>> m_alive;
+    std::shared_ptr<PendingIo> m_ioState;
     bool m_hasValidData;
     bool m_reloadInProgress;
     bool m_reloadPending;

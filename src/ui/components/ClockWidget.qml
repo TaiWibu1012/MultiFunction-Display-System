@@ -6,6 +6,7 @@ Item {
     implicitWidth: 260
     implicitHeight: 70
 
+    property bool active: true
     property string timeString: "00:00:00"
     property string dateString: "Đang đồng bộ..."
 
@@ -16,9 +17,15 @@ Item {
         dateString = days[now.getDay()] + ", " + Qt.formatDate(now, "dd/MM/yyyy")
     }
 
+    onActiveChanged: {
+        if (active) {
+            updateClock()
+        }
+    }
+
     Timer {
         interval: 1000
-        running: true
+        running: clockRoot.active
         repeat: true
         triggeredOnStart: true
         onTriggered: clockRoot.updateClock()

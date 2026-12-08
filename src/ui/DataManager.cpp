@@ -1,10 +1,19 @@
 #include "DataManager.hpp"
 
 #include <QCoreApplication>
+#include <QDate>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
-#include <QMetaObject>
+#include <cerrno>
 #include <cmath>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace {
+constexpr qint64 kMaxJsonFileBytes = 1 * 1024 * 1024;
+} // namespace
 
 QString DataManager::resolveCanonicalPath()
 {
@@ -104,6 +113,8 @@ DataManager::DataManager(QObject *parent)
     , m_stateFilePath(resolveStateFilePath(m_canonicalPath))
     , m_fallbackPath(resolveFallbackPath())
     , m_dataFilePath(m_canonicalPath)
+    , m_alive(std::make_shared<std::atomic<bool>>(true))
+    , m_ioState(std::make_shared<PendingIo>())
     , m_hasValidData(false)
     , m_reloadInProgress(false)
     , m_reloadPending(false)
@@ -124,6 +135,20 @@ DataManager::DataManager(QObject *parent)
 {
     m_parentDirPath = QFileInfo(m_canonicalPath).absolutePath();
     m_stateParentDirPath = QFileInfo(m_stateFilePath).absolutePath();
+    m_ioPool.setMaxThreadCount(1);
+
+    if (::pipe(m_ioNotifyPipe) == 0) {
+        if (::fcntl(m_ioNotifyPipe[0], F_SETFD, FD_CLOEXEC) != 0 ||
+            ::fcntl(m_ioNotifyPipe[1], F_SETFD, FD_CLOEXEC) != 0 ||
+            ::fcntl(m_ioNotifyPipe[0], F_SETFL, O_NONBLOCK) != 0 ||
+            ::fcntl(m_ioNotifyPipe[1], F_SETFL, O_NONBLOCK) != 0) {
+            qWarning() << "[DataManager] Failed to configure IO notification pipe flags:" << std::strerror(errno);
+        }
+        m_ioNotifier = new QSocketNotifier(m_ioNotifyPipe[0], QSocketNotifier::Read, this);
+        connect(m_ioNotifier, &QSocketNotifier::activated, this, &DataManager::processPendingIo);
+    } else {
+        qWarning() << "[DataManager] Failed to create IO notification pipe:" << std::strerror(errno);
+    }
 
     // Verify canonical path existence; fallback to application/system sample if missing initially
     if (!QFile::exists(m_canonicalPath) && QFile::exists(m_fallbackPath)) {
@@ -159,10 +184,26 @@ DataManager::DataManager(QObject *parent)
 
 DataManager::~DataManager()
 {
+    if (m_alive) {
+        m_alive->store(false, std::memory_order_release);
+    }
     m_healthTimer.stop();
     m_debounceTimer.stop();
     m_stateDebounceTimer.stop();
-    QThreadPool::globalInstance()->waitForDone(1000);
+    if (m_ioNotifier) {
+        m_ioNotifier->setEnabled(false);
+        delete m_ioNotifier;
+        m_ioNotifier = nullptr;
+    }
+    m_ioPool.waitForDone(-1);
+    if (m_ioNotifyPipe[0] >= 0) {
+        ::close(m_ioNotifyPipe[0]);
+        m_ioNotifyPipe[0] = -1;
+    }
+    if (m_ioNotifyPipe[1] >= 0) {
+        ::close(m_ioNotifyPipe[1]);
+        m_ioNotifyPipe[1] = -1;
+    }
 }
 
 void DataManager::setupWatchers()
@@ -242,12 +283,39 @@ void DataManager::handleWatchedPathChanged(const QString &path)
 
 void DataManager::checkWatcherHealth()
 {
-    // Re-attach directory watchers if directories appeared after startup
+    // Re-attach directory watchers if directories appeared (or were recreated) after startup
     if (QDir(m_parentDirPath).exists() && !m_watcher.directories().contains(m_parentDirPath)) {
         m_watcher.addPath(m_parentDirPath);
+        if (QFile::exists(m_canonicalPath)) {
+            if (!m_watcher.files().contains(m_canonicalPath)) {
+                m_watcher.addPath(m_canonicalPath);
+            }
+            reload();
+        }
     }
-    if (QDir(m_stateParentDirPath).exists() && !m_watcher.directories().contains(m_stateParentDirPath)) {
+    if (m_stateParentDirPath != m_parentDirPath &&
+        QDir(m_stateParentDirPath).exists() &&
+        !m_watcher.directories().contains(m_stateParentDirPath)) {
         m_watcher.addPath(m_stateParentDirPath);
+        if (QFile::exists(m_stateFilePath)) {
+            if (!m_watcher.files().contains(m_stateFilePath)) {
+                m_watcher.addPath(m_stateFilePath);
+            }
+            reloadState();
+        }
+    } else if (QFile::exists(m_stateFilePath) && !m_watcher.files().contains(m_stateFilePath)) {
+        m_watcher.addPath(m_stateFilePath);
+        reloadState();
+    }
+
+    // Detect stale runtime state.json (> 60s old indicates hung/dead mfds-agent)
+    const QFileInfo stateInfo(m_stateFilePath);
+    if (stateInfo.exists() && stateInfo.lastModified().secsTo(QDateTime::currentDateTime()) > 60) {
+        if (m_ipcStatus != QStringLiteral("agent_stale")) {
+            m_ipcStatus = QStringLiteral("agent_stale");
+            emit telemetryChanged();
+            emit dataChanged();
+        }
     }
 
     const bool watcherOk = !m_watcher.directories().isEmpty() || !m_watcher.files().isEmpty();
@@ -277,92 +345,86 @@ void DataManager::reload()
     }
 
     const QString targetFile = m_dataFilePath;
-    QPointer<DataManager> self(this);
+    const std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    const std::shared_ptr<PendingIo> ioState = m_ioState;
+    const int notifyWriteFd = m_ioNotifyPipe[1];
 
-    // Offload disk I/O and JSON deserialization to worker thread pool with QPointer guard
-    QThreadPool::globalInstance()->start([self, targetFile]() {
-        QFile file(targetFile);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            if (!self) {
-                return;
-            }
-            QMetaObject::invokeMethod(self.data(), [self]() {
-                if (!self) {
-                    return;
-                }
-                qWarning() << "[DataManager] Asynchronous reader cannot open file:" << self->m_dataFilePath;
-                if (!self->m_hasValidData) {
-                    self->loadDefaults();
-                }
-                self->m_reloadInProgress = false;
-                if (self->m_reloadPending) {
-                    self->m_reloadPending = false;
-                    self->m_debounceTimer.start();
-                }
-            }, Qt::QueuedConnection);
+    // Offload disk I/O and JSON deserialization to dedicated single-thread IO pool
+    m_ioPool.start([alive, ioState, notifyWriteFd, targetFile]() {
+        if (!alive->load(std::memory_order_acquire)) {
             return;
         }
 
-        const QByteArray rawData = file.readAll();
-        file.close();
-
-        if (rawData.trimmed().isEmpty()) {
-            if (!self) {
+        auto submitDataResult = [&](auto &&fillFn) {
+            if (!alive->load(std::memory_order_acquire)) {
                 return;
             }
-            QMetaObject::invokeMethod(self.data(), [self]() {
-                if (!self) {
+            {
+                std::lock_guard<std::mutex> lock(ioState->mutex);
+                if (!alive->load(std::memory_order_acquire)) {
                     return;
                 }
-                qWarning() << "[DataManager] Read empty payload (atomic write in progress). Preserving cache.";
-                self->m_reloadInProgress = false;
-                if (self->m_reloadPending) {
-                    self->m_reloadPending = false;
-                    self->m_debounceTimer.start();
+                ioState->hasDataResult = true;
+                ioState->dataOpenError = false;
+                ioState->dataOversized = false;
+                ioState->dataOversizedBytes = 0;
+                ioState->dataEmpty = false;
+                ioState->dataParseError.clear();
+                ioState->dataRoot = QJsonObject();
+                fillFn();
+            }
+            if (alive->load(std::memory_order_acquire) && notifyWriteFd >= 0) {
+                const char wake = 1;
+                if (::write(notifyWriteFd, &wake, 1) < 0 &&
+                    errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    // Pipe write error during teardown
                 }
-            }, Qt::QueuedConnection);
+            }
+        };
+
+        QFile file(targetFile);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            submitDataResult([&]() { ioState->dataOpenError = true; });
+            return;
+        }
+
+        if (file.size() > kMaxJsonFileBytes) {
+            const qint64 actualSize = file.size();
+            file.close();
+            submitDataResult([&]() {
+                ioState->dataOversized = true;
+                ioState->dataOversizedBytes = actualSize;
+            });
+            return;
+        }
+
+        const QByteArray rawData = file.read(kMaxJsonFileBytes + 1);
+        file.close();
+
+        if (rawData.size() > kMaxJsonFileBytes) {
+            const qint64 actualSize = rawData.size();
+            submitDataResult([&]() {
+                ioState->dataOversized = true;
+                ioState->dataOversizedBytes = actualSize;
+            });
+            return;
+        }
+
+        if (rawData.trimmed().isEmpty()) {
+            submitDataResult([&]() { ioState->dataEmpty = true; });
             return;
         }
 
         QJsonParseError parseError;
         const QJsonDocument doc = QJsonDocument::fromJson(rawData, &parseError);
         if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-            if (!self) {
-                return;
-            }
             const QString errStr = parseError.errorString();
-            QMetaObject::invokeMethod(self.data(), [self, errStr]() {
-                if (!self) {
-                    return;
-                }
-                qWarning() << "[DataManager] Asynchronous JSON parse error:" << errStr;
-                if (!self->m_hasValidData) {
-                    self->loadDefaults();
-                }
-                self->m_reloadInProgress = false;
-                if (self->m_reloadPending) {
-                    self->m_reloadPending = false;
-                    self->m_debounceTimer.start();
-                }
-            }, Qt::QueuedConnection);
+            submitDataResult([&]() { ioState->dataParseError = errStr; });
             return;
         }
 
-        if (!self) {
-            return;
-        }
-        const QJsonObject rootObj = doc.object();
-        QMetaObject::invokeMethod(self.data(), [self, rootObj]() {
-            if (!self) {
-                return;
-            }
-            self->applyParsedData(rootObj, true);
-            self->m_reloadInProgress = false;
-            if (self->m_reloadPending) {
-                self->m_reloadPending = false;
-                self->m_debounceTimer.start();
-            }
-        }, Qt::QueuedConnection);
+        QJsonObject rootObj = doc.object();
+        submitDataResult([&]() { ioState->dataRoot = std::move(rootObj); });
     });
 }
 
@@ -375,84 +437,188 @@ void DataManager::reloadState()
     m_stateReloadInProgress = true;
 
     const QString targetFile = m_stateFilePath;
-    QPointer<DataManager> self(this);
+    const std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    const std::shared_ptr<PendingIo> ioState = m_ioState;
+    const int notifyWriteFd = m_ioNotifyPipe[1];
 
-    QThreadPool::globalInstance()->start([self, targetFile]() {
-        QFile file(targetFile);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            if (!self) {
-                return;
-            }
-            QMetaObject::invokeMethod(self.data(), [self]() {
-                if (!self) {
-                    return;
-                }
-                self->m_stateReloadInProgress = false;
-                if (self->m_stateReloadPending) {
-                    self->m_stateReloadPending = false;
-                    self->m_stateDebounceTimer.start();
-                }
-            }, Qt::QueuedConnection);
+    m_ioPool.start([alive, ioState, notifyWriteFd, targetFile]() {
+        if (!alive->load(std::memory_order_acquire)) {
             return;
         }
 
-        const QByteArray rawData = file.readAll();
-        file.close();
-
-        if (rawData.trimmed().isEmpty()) {
-            if (!self) {
+        auto submitStateResult = [&](auto &&fillFn) {
+            if (!alive->load(std::memory_order_acquire)) {
                 return;
             }
-            QMetaObject::invokeMethod(self.data(), [self]() {
-                if (!self) {
+            {
+                std::lock_guard<std::mutex> lock(ioState->mutex);
+                if (!alive->load(std::memory_order_acquire)) {
                     return;
                 }
-                self->m_stateReloadInProgress = false;
-                if (self->m_stateReloadPending) {
-                    self->m_stateReloadPending = false;
-                    self->m_stateDebounceTimer.start();
+                ioState->hasStateResult = true;
+                ioState->stateOpenError = false;
+                ioState->stateOversized = false;
+                ioState->stateOversizedBytes = 0;
+                ioState->stateEmpty = false;
+                ioState->stateParseError.clear();
+                ioState->stateRoot = QJsonObject();
+                fillFn();
+            }
+            if (alive->load(std::memory_order_acquire) && notifyWriteFd >= 0) {
+                const char wake = 1;
+                if (::write(notifyWriteFd, &wake, 1) < 0 &&
+                    errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    // Pipe write error during teardown
                 }
-            }, Qt::QueuedConnection);
+            }
+        };
+
+        QFile file(targetFile);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            submitStateResult([&]() { ioState->stateOpenError = true; });
+            return;
+        }
+
+        if (file.size() > kMaxJsonFileBytes) {
+            const qint64 actualSize = file.size();
+            file.close();
+            submitStateResult([&]() {
+                ioState->stateOversized = true;
+                ioState->stateOversizedBytes = actualSize;
+            });
+            return;
+        }
+
+        const QByteArray rawData = file.read(kMaxJsonFileBytes + 1);
+        file.close();
+
+        if (rawData.size() > kMaxJsonFileBytes) {
+            const qint64 actualSize = rawData.size();
+            submitStateResult([&]() {
+                ioState->stateOversized = true;
+                ioState->stateOversizedBytes = actualSize;
+            });
+            return;
+        }
+
+        if (rawData.trimmed().isEmpty()) {
+            submitStateResult([&]() { ioState->stateEmpty = true; });
             return;
         }
 
         QJsonParseError parseError;
         const QJsonDocument doc = QJsonDocument::fromJson(rawData, &parseError);
         if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-            if (!self) {
-                return;
-            }
             const QString errStr = parseError.errorString();
-            QMetaObject::invokeMethod(self.data(), [self, errStr]() {
-                if (!self) {
-                    return;
-                }
-                qWarning() << "[DataManager] Runtime state.json parse error:" << errStr;
-                self->m_stateReloadInProgress = false;
-                if (self->m_stateReloadPending) {
-                    self->m_stateReloadPending = false;
-                    self->m_stateDebounceTimer.start();
-                }
-            }, Qt::QueuedConnection);
+            submitStateResult([&]() { ioState->stateParseError = errStr; });
             return;
         }
 
-        if (!self) {
-            return;
-        }
-        const QJsonObject rootObj = doc.object();
-        QMetaObject::invokeMethod(self.data(), [self, rootObj]() {
-            if (!self) {
-                return;
-            }
-            self->applyParsedState(rootObj);
-            self->m_stateReloadInProgress = false;
-            if (self->m_stateReloadPending) {
-                self->m_stateReloadPending = false;
-                self->m_stateDebounceTimer.start();
-            }
-        }, Qt::QueuedConnection);
+        QJsonObject rootObj = doc.object();
+        submitStateResult([&]() { ioState->stateRoot = std::move(rootObj); });
     });
+}
+
+void DataManager::processPendingIo()
+{
+    if (m_ioNotifyPipe[0] >= 0) {
+        char drainBuf[64];
+        while (::read(m_ioNotifyPipe[0], drainBuf, sizeof(drainBuf)) > 0) {
+        }
+    }
+
+    if (!m_alive || !m_alive->load(std::memory_order_acquire)) {
+        return;
+    }
+
+    bool hasData = false;
+    bool dataOpenError = false;
+    bool dataOversized = false;
+    qint64 dataOversizedBytes = 0;
+    bool dataEmpty = false;
+    QString dataParseError;
+    QJsonObject dataRoot;
+
+    bool hasState = false;
+    bool stateOpenError = false;
+    bool stateOversized = false;
+    qint64 stateOversizedBytes = 0;
+    bool stateEmpty = false;
+    QString stateParseError;
+    QJsonObject stateRoot;
+
+    {
+        std::lock_guard<std::mutex> lock(m_ioState->mutex);
+        if (m_ioState->hasDataResult) {
+            hasData = true;
+            dataOpenError = m_ioState->dataOpenError;
+            dataOversized = m_ioState->dataOversized;
+            dataOversizedBytes = m_ioState->dataOversizedBytes;
+            dataEmpty = m_ioState->dataEmpty;
+            dataParseError = std::move(m_ioState->dataParseError);
+            dataRoot = std::move(m_ioState->dataRoot);
+            m_ioState->hasDataResult = false;
+        }
+        if (m_ioState->hasStateResult) {
+            hasState = true;
+            stateOpenError = m_ioState->stateOpenError;
+            stateOversized = m_ioState->stateOversized;
+            stateOversizedBytes = m_ioState->stateOversizedBytes;
+            stateEmpty = m_ioState->stateEmpty;
+            stateParseError = std::move(m_ioState->stateParseError);
+            stateRoot = std::move(m_ioState->stateRoot);
+            m_ioState->hasStateResult = false;
+        }
+    }
+
+    if (hasData) {
+        if (dataOpenError) {
+            qWarning() << "[DataManager] Asynchronous reader cannot open file:" << m_dataFilePath;
+            if (!m_hasValidData) {
+                loadDefaults();
+            }
+        } else if (dataOversized) {
+            qWarning() << "[DataManager] Rejecting oversized data.json (" << dataOversizedBytes
+                       << "bytes >" << kMaxJsonFileBytes << "). Preserving cache.";
+            if (!m_hasValidData) {
+                loadDefaults();
+            }
+        } else if (dataEmpty) {
+            qWarning() << "[DataManager] Read empty payload (atomic write in progress). Preserving cache.";
+        } else if (!dataParseError.isEmpty()) {
+            qWarning() << "[DataManager] Asynchronous JSON parse error:" << dataParseError;
+            if (!m_hasValidData) {
+                loadDefaults();
+            }
+        } else {
+            applyParsedData(dataRoot, true);
+        }
+
+        m_reloadInProgress = false;
+        if (m_reloadPending) {
+            m_reloadPending = false;
+            m_debounceTimer.start();
+        }
+    }
+
+    if (hasState) {
+        if (stateOpenError || stateEmpty) {
+            // Transient error or atomic write in progress
+        } else if (stateOversized) {
+            qWarning() << "[DataManager] Rejecting oversized state.json (" << stateOversizedBytes
+                       << "bytes >" << kMaxJsonFileBytes << "). Preserving cache.";
+        } else if (!stateParseError.isEmpty()) {
+            qWarning() << "[DataManager] Runtime state.json parse error:" << stateParseError;
+        } else {
+            applyParsedState(stateRoot);
+        }
+
+        m_stateReloadInProgress = false;
+        if (m_stateReloadPending) {
+            m_stateReloadPending = false;
+            m_stateDebounceTimer.start();
+        }
+    }
 }
 
 bool DataManager::parseWeatherObject(const QJsonObject &weatherObj)
@@ -557,6 +723,14 @@ void DataManager::applyParsedState(const QJsonObject &root)
         telemetryModified = parseTelemetryObject(root[QStringLiteral("telemetry")].toObject());
     }
 
+    const QFileInfo stateInfo(m_stateFilePath);
+    if (stateInfo.exists() && stateInfo.lastModified().secsTo(QDateTime::currentDateTime()) > 60) {
+        if (m_ipcStatus != QStringLiteral("agent_stale")) {
+            m_ipcStatus = QStringLiteral("agent_stale");
+            telemetryModified = true;
+        }
+    }
+
     if (weatherModified) {
         emit weatherChanged();
     }
@@ -603,14 +777,17 @@ void DataManager::applyParsedData(const QJsonObject &root, bool success)
         }
     }
 
-    // 2. Notices array
+    // 2. Notices array (filter out deactivated notices where active == false)
     if (root.contains(QStringLiteral("notices")) && root[QStringLiteral("notices")].isArray()) {
         QVariantList newNotices;
         const QJsonArray noticeArray = root[QStringLiteral("notices")].toArray();
         newNotices.reserve(noticeArray.size());
         for (const auto &val : noticeArray) {
             if (val.isObject()) {
-                newNotices.append(val.toObject().toVariantMap());
+                const QJsonObject obj = val.toObject();
+                if (obj.value(QStringLiteral("active")).toBool(true)) {
+                    newNotices.append(obj.toVariantMap());
+                }
             }
         }
         if (newNotices != m_notices) {
@@ -659,6 +836,14 @@ void DataManager::applyParsedData(const QJsonObject &root, bool success)
         telemetryModified = parseTelemetryObject(root[QStringLiteral("telemetry")].toObject());
     }
 
+    const QFileInfo stateInfo(m_stateFilePath);
+    if (stateInfo.exists() && stateInfo.lastModified().secsTo(QDateTime::currentDateTime()) > 60) {
+        if (m_ipcStatus != QStringLiteral("agent_stale")) {
+            m_ipcStatus = QStringLiteral("agent_stale");
+            telemetryModified = true;
+        }
+    }
+
     qDebug() << "[DataManager] Data updated asynchronously:"
              << m_notices.size() << "notices,"
              << m_schedules.size() << "schedules,"
@@ -690,7 +875,7 @@ void DataManager::loadDefaults()
     defNotice[QStringLiteral("title")] = QStringLiteral("Hệ thống Đang Khởi tạo");
     defNotice[QStringLiteral("content")] = QStringLiteral("Đang chờ nạp dữ liệu từ dịch vụ mfds-agent...");
     defNotice[QStringLiteral("priority")] = QStringLiteral("info");
-    defNotice[QStringLiteral("date")] = QStringLiteral("2026-10-20");
+    defNotice[QStringLiteral("date")] = QDate::currentDate().toString(Qt::ISODate);
     defNotice[QStringLiteral("active")] = true;
     m_notices.append(defNotice);
 
