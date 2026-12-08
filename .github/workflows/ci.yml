@@ -194,12 +194,15 @@ jobs:
           - name: Release
             build_type: Release
             cmake_flags: ""
+            env_vars: ""
           - name: ASan + UBSan
             build_type: Debug
             cmake_flags: "-DMFDS_ENABLE_ASAN=ON"
+            env_vars: ""
           - name: TSan
             build_type: Debug
             cmake_flags: "-DMFDS_ENABLE_TSAN=ON"
+            env_vars: "TSAN_OPTIONS=suppressions=${{ github.workspace }}/tests/tsan.supp:ignore_noninstrumented_modules=1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -221,7 +224,7 @@ jobs:
           cmake --build build-tests --parallel
 
       - name: Run CTest suite (${{ matrix.name }})
-        run: ctest --test-dir build-tests --output-on-failure
+        run: ${{ matrix.env_vars }} ctest --test-dir build-tests --output-on-failure
 
   static-analysis:
     name: Static Analysis (cppcheck)
@@ -238,5 +241,9 @@ jobs:
       - name: Run cppcheck on src/common, src/agent, and src/ui
         run: |
           cppcheck --enable=warning,performance,portability --error-exitcode=1 \
+            --library=qt \
+            -DQT_VERSION=0x060800 \
+            '-DQT_VERSION_CHECK(a,b,c)=(((a)<<16)|((b)<<8)|(c))' \
+            --suppress=missingIncludeSystem \
             -I include -I src/common -I src/agent -I src/ui \
             src/common src/agent src/ui
