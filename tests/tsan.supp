@@ -1,3 +1,0 @@
-# Uninstrumented system Qt6Core library false positives under ThreadSanitizer
-race:libQt6Core.so
-called_from_lib:libQt6Core.so
