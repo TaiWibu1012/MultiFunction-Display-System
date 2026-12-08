@@ -3,13 +3,17 @@ Description=Tailscale node agent
 Documentation=https://tailscale.com/kb/
 Wants=network-pre.target
 After=network-pre.target systemd-tmpfiles-setup.service NetworkManager.service chronyd.service
-StartLimitIntervalSec=0
-StartLimitBurst=0
+StartLimitIntervalSec=120
+StartLimitBurst=10
 
 [Service]
 Type=notify
 RuntimeDirectory=tailscale
 RuntimeDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
 ExecStartPre=/usr/bin/mkdir -p /data/tailscale
 ExecStart=/usr/sbin/tailscaled --state=/data/tailscale/tailscaled.state --statedir=/data/tailscale --socket=/run/tailscale/tailscaled.sock --port=41641
 ExecStopPost=/usr/sbin/tailscaled --cleanup

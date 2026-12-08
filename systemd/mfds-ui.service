@@ -2,8 +2,9 @@
 Description=Multi-Function Display System (MFDS) Presentation UI (Qt 6.8 EGLFS)
 After=systemd-udev-settle.service mfds-agent.service
 Wants=mfds-agent.service
-StartLimitIntervalSec=60
+StartLimitIntervalSec=120
 StartLimitBurst=5
+StartLimitAction=reboot
 
 [Service]
 Type=notify
@@ -33,9 +34,22 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
 CapabilityBoundingSet=
 RestrictNamespaces=yes
 LockPersonality=yes
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=/dev/dri/card0 rw
+DeviceAllow=/dev/dri/card1 rw
+DeviceAllow=/dev/dri/renderD128 rw
+DeviceAllow=char-input r
 ReadOnlyPaths=-/data/mfds -/var/lib/mfds -/run/mfds
 
 [Install]

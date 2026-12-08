@@ -3,17 +3,19 @@ Description=MFDS Edge Device & Sync Agent
 Documentation=https://github.com/mfds/MultiFunction-Display-System
 After=network-online.target time-sync.target
 Wants=network-online.target time-sync.target
-StartLimitIntervalSec=60
+StartLimitIntervalSec=120
 StartLimitBurst=5
+StartLimitAction=reboot
 
 [Service]
 Type=notify
 User=mfds-agent
 Group=mfds
-SupplementaryGroups=mfds
+SupplementaryGroups=mfds mfds-hw
 UMask=0002
 RuntimeDirectory=mfds
-RuntimeDirectoryMode=0775
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 Environment=LANG=C.UTF-8
 Environment=LC_ALL=C.UTF-8
 Environment=MFDS_DATA_DIR=/var/lib/mfds
@@ -31,11 +33,13 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
 RestrictRealtime=yes
 CapabilityBoundingSet=
 RestrictNamespaces=yes
 LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 
 StandardOutput=journal

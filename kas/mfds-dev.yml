@@ -1,0 +1,22 @@
+# ==============================================================================
+# kas configuration: MFDS Lab/Development Build (externalsrc + mfds-image-dev)
+# Usage: kas build kas/mfds-dev.yml
+# WARNING: For lab bring-up only — NEVER ship mfds-image-dev to production!
+# ==============================================================================
+header:
+  version: 14
+  includes:
+    - mfds-rauc.yml
+
+target:
+  - mfds-image-dev
+
+local_conf_header:
+  dev-overrides: |
+    # Lab / development build only: opt into externalsrc for fast local iteration
+    INHERIT += "externalsrc"
+    EXTERNALSRC:pn-mfds-agent = "${MFDS_REPO_DIR}/src/agent"
+    EXTERNALSRC:pn-mfds-ui = "${MFDS_REPO_DIR}/src/ui"
+    EXTERNALSRC:pn-mfds-ctrl = "${MFDS_REPO_DIR}/src/driver"
+    EXTERNALSRC_SYMLINKS = ""
+    MFDS_DROPBEAR_EXTRA_ARGS = ""
