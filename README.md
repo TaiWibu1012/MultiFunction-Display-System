@@ -16,9 +16,9 @@
 
 ## 1. Overview
 
-**MFDS** is a production-grade, fault-tolerant embedded digital signage and real-time telemetry appliance engineered for 24/7 unattended operation. Built from the ground up with **Yocto Project (Scarthgap LTS)**, **Linux Kernel 6.6**, **Qt 6.8 EGLFS**, and **RAUC A/B OTA**, the system enforces strict **privilege separation**, **immutable Read-Only SquashFS rootfs**, **hardware watchdog supervision**, and **zero-tearing atomic IPC**.
+**MFDS (v1.0.0)** is a commercial-grade, fault-tolerant embedded digital signage and real-time telemetry appliance engineered for unattended 24/7 operation. Built with **Yocto Project 5.0 (Scarthgap LTS)**, **Linux Kernel 6.6**, **Qt 6.8 EGLFS**, and **RAUC A/B OTA**, the system enforces strict **zero-trust privilege separation**, **immutable Read-Only SquashFS rootfs**, **hardware watchdog supervision**, **health-gated OTA rollback**, and **zero-tearing atomic IPC**.
 
-Unlike desktop-derived kiosks running X11/Wayland as `root`, MFDS boots directly into a minimal hardened Linux image where an unprivileged Qt 6.8 QML presentation process renders at 60 FPS directly over **KMS/DRM (`vc4-kms-v3d`)**, completely isolated from network I/O and kernel hardware access.
+Unlike desktop-derived kiosks running X11/Wayland as `root`, MFDS boots directly into a minimal hardened Linux image where an unprivileged Qt 6.8 QML presentation process renders at 60 FPS directly over **KMS/DRM (`vc4-kms-v3d`)**, completely isolated from network I/O, writable IPC storage, and kernel hardware controls.
 
 ---
 
@@ -27,51 +27,58 @@ Unlike desktop-derived kiosks running X11/Wayland as `root`, MFDS boots directly
 ```text
 +-----------------------------------------------------------------------------+
 |  CLOUD / CMS CONTROL PLANE                                                  |
-|  - Content & Weather REST APIs (HTTPS / TLS 1.3, strict CA verification)    |
+|  - Content & Weather REST APIs (HTTPS / TLS >= 1.2, strict CA verification) |
 |  - Signed OTA Bundles (.raucb - ECDSA / RSA)                                |
 +--------------------------------------+--------------------------------------+
-                                       | TLS 1.3 (ca-certificates, Zero Trust)
+                                       | TLS >= 1.2 (ca-certificates, Zero Trust)
 +--------------------------------------v--------------------------------------+
 |  EDGE DEVICE: Raspberry Pi 4 / CM4 (aarch64 - Yocto Poky 5.0 Scarthgap)     |
 |                                                                             |
 |  +-----------------------------------+  +--------------------------------+  |
 |  | [Core 5] mfds-ui (User: mfds-ui)  |  | [Core 4] mfds-agent (Daemon)   |  |
-|  | - Qt 6.8 QML (EGLFS KMS/DRM)      |<-| - Open-Meteo & CMS Sync        |  |
-|  | - Pure 60 FPS GPU Presentation    |  | - Strict TLS + Exp. Backoff    |  |
-|  | - Unprivileged, No Network Access |  | - Atomic IPC (.tmp->fsync->mv) |  |
-|  | - sd_notify("WATCHDOG=1")         |  | - Sysfs poll() Hardware Bridge |  |
-|  +-----------------+-----------------+  +---------------+----------------+  |
-|                    | DRM/KMS (vc4)                      | sysfs / poll()    |
+|  | - Group: mfds (+ video,render,in) |  | - Group: mfds + mfds-hw        |  |
+|  | - Qt 6.8 QML (EGLFS KMS/DRM)      |<-| - Open-Meteo HTTPS + Backoff   |  |
+|  | - PrivateNetwork=yes              |  | - Atomic Split-State IPC (0640)|  |
+|  | - ProtectKernelTunables=yes       |  | - Sysfs poll() + <=25s Keepal. |  |
+|  | - DevicePolicy=closed (DRM+input) |  | - Shared SdNotify (WATCHDOG=1) |  |
+|  | - Private QThreadPool + 1 MiB Cap |  +---------------+----------------+  |
+|  +-----------------+-----------------+                  |                   |
+|                    | DRM/KMS (vc4)                      | sysfs (0660/0444) |
 |  +-----------------v------------------------------------v----------------+  |
 |  | [Core 2] SYSTEMD SUPERVISION & OS SERVICES                            |  |
-|  | - systemd (RuntimeWatchdogSec=15s -> /dev/watchdog)                   |  |
-|  | - rauc.service (A/B OTA)   - chronyd (NTP)   - NetworkManager         |  |
+|  | - systemd PID 1 (RuntimeWatchdogSec=15s -> /dev/watchdog)             |  |
+|  | - StartLimitAction=reboot (120s / 5 bursts)                           |  |
+|  | - mfds-boot-healthcheck.service -> boot-complete.target -> RAUC good  |  |
+|  | - chronyd (/data/chrony)   - NetworkManager   - tailscaled            |  |
 |  +------------------------------------+----------------------------------+  |
 |                                       | Platform Bus / GPIO / Thermal       |
 |  +------------------------------------v----------------------------------+  |
 |  | [Core 3] LINUX KERNEL 6.6 + OUT-OF-TREE DRIVER + DEVICE TREE          |  |
-|  | - mfds_ctrl.ko (GPIO 17 Button IRQ, GPIO 27 LED, BCM2711 SoC Temp)    |  |
+|  | - mfds_ctrl.ko (GPIO 17 25ms settle + 250ms debounce, GPIO 27 LED)    |  |
+|  | - Lazy cpu-thermal/bcm2711_thermal lookup & race-free remove()        |  |
 |  | - mfds-kiosk-overlay.dtbo                                             |  |
 |  +------------------------------------+----------------------------------+  |
 |                                       |                                     |
 |  +------------------------------------v----------------------------------+  |
-|  | [Core 1] STORAGE & A/B BOOT (U-Boot + RAUC)                           |  |
-|  | - p1: /boot (FAT32)      - p2: rootfs_A (SquashFS Read-Only)          |  |
-|  | - p3: rootfs_B (RO)      - p4: /data (ext4 RW: state, logs, configs)  |  |
+|  | [Core 1] STORAGE & A/B BOOT (U-Boot 2024.01 + RAUC 1.15.2)            |  |
+|  | - p1: /boot (FAT32, redundant uboot.env + uboot-redund.env)           |  |
+|  | - p2: rootfs_A (SquashFS RO + /boot/Image)                            |  |
+|  | - p3: rootfs_B (SquashFS RO + /boot/Image)                            |  |
+|  | - p4: /data (ext4 RW: /data/mfds 0750, dropbear, chrony, journal)     |  |
 |  +-----------------------------------------------------------------------+  |
 +-----------------------------------------------------------------------------+
 ```
 
-### Key Engineering Highlights
+### Key Engineering & Security Highlights
 
 | Domain | Commercial Implementation |
 | :--- | :--- |
-| **Privilege Separation** | `mfds-ui` runs as unprivileged user `mfds-ui` (`video,render,input`) with zero network permissions; `mfds-agent` isolates TLS network I/O and sysfs hardware access under dedicated `mfds-agent` service. |
-| **Hardware Watchdog Supervision** | `systemd` exclusively owns `/dev/watchdog` (`RuntimeWatchdogSec=15s`). Both `mfds-agent` and `mfds-ui` send native POSIX `AF_UNIX` `sd_notify("WATCHDOG=1")` heartbeats gated on real render frames (`QQuickWindow::frameSwapped`) and data pipeline health. |
-| **Atomic Split-State IPC** | `mfds-agent` writes high-frequency runtime weather & telemetry to `/run/mfds/state.json` (tmpfs, zero SD wear) while CMS content resides in `/var/lib/mfds/data.json`, both committed atomically (`.tmp.<pid> -> fsync() -> rename()`). `mfds-ui` emits granular QML signals (`contentChanged`, `weatherChanged`, `telemetryChanged`) with `m_reloadPending` burst coalescing. |
-| **Zero-Trust Networking** | Strict CA TLS verification (no `ignoreSslErrors()`), 10s transfer timeout, exponential backoff (`10s -> 20s -> 40s -> 300s`), and `chronyd` NTP synchronization. |
-| **Power & Panel Protection** | Physical GPIO 17 button (250ms threaded IRQ debounce) toggles `screen_power` with `sysfs_notify`; QML automatically pauses marquee GPU animations during DPMS standby. |
-| **Fail-Safe A/B OTA & RO Rootfs** | Reproducible `kas` + `meta-mfds` Yocto builds generate Read-Only SquashFS A/B slots (`mmcblk0p2`/`p3`) managed by RAUC + U-Boot rollback with persistent `/data` (`mmcblk0p4`). |
+| **Zero-Trust Privilege Split (`mfds-hw` vs `mfds`)** | `mfds-ui` runs as `User=mfds-ui`, `Group=mfds` (`SupplementaryGroups=video render input`) with `PrivateNetwork=yes`, `ProtectKernelTunables=yes`, `DevicePolicy=closed` (`DeviceAllow=char-drm rw`, `/dev/dri/card0`, `/dev/dri/card1`, `/dev/dri/renderD128`, `DeviceAllow=char-input r`), and `ReadOnlyPaths=-/data/mfds -/var/lib/mfds -/run/mfds`. `mfds-agent` isolates TLS network I/O and holds `SupplementaryGroups=mfds mfds-hw` so only `mfds-agent` can write `/data/mfds` (`0750`), `/run/mfds` (`0755`), `data.json`/`state.json` (`0640`), and the 3 writable `mfds_ctrl` sysfs attributes (`0660 root:mfds-hw`). |
+| **Shared `SdNotify` & Watchdog Supervision** | `systemd` exclusively owns `/dev/watchdog` (`RuntimeWatchdogSec=15s`). Both `mfds-agent` and `mfds-ui` share the lock-free, non-blocking `AF_UNIX SOCK_DGRAM` transport in `src/common/SdNotify.{hpp,cpp}` (`SOCK_CLOEXEC \| SOCK_NONBLOCK`, `MSG_NOSIGNAL \| MSG_DONTWAIT`, `WATCHDOG_PID` validation). Both units set `WatchdogSec=15s` and `StartLimitAction=reboot` (`StartLimitIntervalSec=120`, `StartLimitBurst=5`); `mfds-ui` gates heartbeats on real render frames (`QQuickWindow::frameSwapped`) and data pipeline liveness. |
+| **Thread-Safe Atomic Split-State IPC** | `mfds-agent` writes runtime weather & telemetry to `/run/mfds/state.json` (tmpfs, zero SD wear) while CMS content lives in `/data/mfds/data.json` (`/var/lib/mfds` symlink), committed atomically (`.tmp.<pid>` → `fsync()` → `rename()` → dir `fsync()`, mode `0640`). Both `AtomicStateStore` and `DataManager` enforce a `1 MiB` (`1048576` byte) payload cap. `DataManager` uses a private single-thread `QThreadPool` (`m_ioPool`) + `std::shared_ptr<std::atomic<bool>> m_alive` for TSan-clean shutdown, filters notices by `active == true`, and surfaces `ipcStatus = "agent_stale"` if `state.json` mtime exceeds `60s` (while `SysfsTelemetry` uses monotonic `QElapsedTimer` `<= 25s` keepalive emits to prevent false-positive staleness). |
+| **Zero-Trust Networking & Time Sync** | `WeatherClient` enforces `QSsl::TlsV1_2OrLater`, manual redirect rejection, 64 KiB payload cap, 10s transfer timeout, and ±20% jittered exponential backoff (`10s -> ... -> 300s`), with zero `ignoreSslErrors()` and zero plaintext HTTP clock hacks. System time sync uses `chronyd` (`/data/chrony`, `0755 root:root`) triggered via `99-mfds-time-tailscale`. |
+| **Deterministic Driver & Panel Protection** | `mfds_ctrl.c` uses `delayed_work` (25ms contact settle + 250ms monotonic boottime debounce), `gpiod_is_active_low()` trigger detection, lazy `cpu-thermal`/`bcm2711_thermal` lookup, and `disable_irq()` + `cancel_delayed_work_sync()` in `remove()`. Toggling `screen_power` pauses `NewsBanner`, `ClockWidget.active`, and schedule timers behind `Main.qml`'s blackout overlay (`visible: standbyOverlay.opacity < 1.0`). |
+| **Production vs. Dev Images & Method A OTA** | Production `mfds-image` (`kas/mfds-rauc.yml`) locks `root` (`usermod -L root;`), enables Dropbear key-only SSH (`-s -g`), applies `security_flags.inc`, stages app sources via `SRC_URI`, and rejects dummy RAUC keyrings (`bbfatal`). Lab `mfds-image-dev` (`kas/mfds-dev.yml`) explicitly opts into `debug-tweaks`, dev `root` credentials, and `externalsrc`. U-Boot 2024.01 boots slot-local `/boot/Image` via `sqfsload` (with `fatload` fallback and preserved firmware `${fdt_addr}`), maintains redundant FAT env (`uboot.env` + `uboot-redund.env`), avoids flash-wearing recovery boot loops, and gates `boot-complete.target` / `rauc-mark-good.service` behind `mfds-boot-healthcheck.service`. |
 
 ---
 
@@ -79,65 +86,94 @@ Unlike desktop-derived kiosks running X11/Wayland as `root`, MFDS boots directly
 
 ```text
 MultiFunction-Display-System/
-├── .github/workflows/ci.yml        # GitHub Actions: shellcheck, JSON schema, IPC & CTest
+├── .github/workflows/ci.yml        # GitHub Actions: shellcheck, dtc, cppcheck, qmllint, ASan/TSan CTest
 ├── LICENSE                         # MIT License
 ├── README.md                       # Project overview, architecture & quick start
+├── HANDOFF.md                      # Engineering handoff, verified metrics & Hardware Acceptance Checklist
 │
 ├── kas/                            # Reproducible Yocto build definitions (kas YAML)
-│   ├── mfds-rpi4-64.yml            # Scarthgap layer pins (poky, meta-rpi, meta-qt6, meta-rauc)
-│   └── mfds-rauc.yml               # RAUC A/B OTA, U-Boot & Read-Only SquashFS overlay
+│   ├── mfds-rpi4-64.yml            # Scarthgap layer pins (poky, meta-oe, meta-rpi, meta-qt6, meta-rauc)
+│   ├── mfds-rauc.yml               # Production target (mfds-image): RAUC A/B, U-Boot, RO SquashFS
+│   └── mfds-dev.yml                # Lab/dev target (mfds-image-dev): debug-tweaks & externalsrc opt-in
 │
 ├── meta-mfds/                      # Custom Yocto BSP & Distro Meta-Layer
-│   ├── conf/                       # layer.conf & distro/mfds-distro.conf (systemd, EGLFS)
-│   ├── wic/mfds-ab.wks.in          # 4-partition A/B + /data disk layout
+│   ├── conf/                       # layer.conf & distro/mfds-distro.conf (systemd, EGLFS, security_flags.inc)
+│   ├── wic/mfds-ab.wks.in          # 4-partition MBR layout (/boot + rootfs_A/B SquashFS + /data ext4)
 │   ├── recipes-bsp/dtbo/           # Device Tree Overlay recipe (mfds-kiosk-overlay.dtbo)
-│   ├── recipes-kernel/mfds-ctrl/   # Out-of-tree kernel module recipe (mfds_ctrl.ko)
-│   ├── recipes-core/               # RAUC system.conf & systemd watchdog.conf bbappends
-│   ├── recipes-apps/               # BitBake recipes for mfds-agent & mfds-ui
-│   └── recipes-images/             # Commercial mfds-image.bb (RO SquashFS + Qt6 + RAUC)
+│   ├── recipes-bsp/u-boot/         # disable-usb.cfg, redundant-env.cfg, libubootenv fw_env.config
+│   ├── recipes-bsp/rpi-u-boot-scr/ # Method A SquashFS boot.cmd.in (sqfsload + redundant env + recovery)
+│   ├── recipes-kernel/mfds-ctrl/   # Out-of-tree driver recipe & 99-mfds-ctrl.rules (0660 root:mfds-hw)
+│   ├── recipes-core/dropbear/      # dropbearkey.service.d/90-mfds-data.conf (/data/dropbear drop-in)
+│   ├── recipes-core/rauc/          # system.conf, keyring guard, mfds-bundle.bb, mfds-boot-healthcheck
+│   ├── recipes-core/systemd/       # watchdog.conf, journald.conf, mfds-tmpfiles.conf
+│   ├── recipes-connectivity/       # wifi-up (nmcli) & tailscale + chrony NM dispatcher
+│   ├── recipes-apps/               # BitBake SRC_URI recipes for mfds-agent & mfds-ui
+│   └── recipes-images/             # mfds-image.bb (Production) & mfds-image-dev.bb (Lab/Dev)
 │
 ├── include/mfds_ctrl.h             # Shared Kernel <-> Userspace GPIO & Sysfs contract
 ├── devicetree/                     # Device Tree Source (mfds-kiosk-overlay.dts)
 ├── configs/eglfs_kms.json          # Qt 6 EGLFS KMS/DRM HDMI output configuration
-├── systemd/                        # Production systemd units (mfds-agent & mfds-ui)
+├── systemd/                        # Hardened production systemd units (mfds-agent & mfds-ui)
 │
 ├── src/
+│   ├── common/                     # Shared non-blocking SdNotify transport & SystemdNotifier wrapper
 │   ├── driver/                     # [Core 3] Linux 6.6 Platform Driver (mfds_ctrl.c)
 │   ├── agent/                      # [Core 4] Edge Sync & Sysfs Telemetry Daemon (C++17/Qt6)
 │   └── ui/                         # [Core 5] Unprivileged Qt 6.8 QML Kiosk UI (EGLFS)
 │
-├── scripts/                        # Atomic deploy & live CMS update helper scripts
-├── docs/                           # JSON Schema contract & baseline sample payload
-├── OS/                             # bmaptool flashing guide
-└── tests/                          # Host CTest C++ unit tests, Atomic IPC & full test suite
+├── scripts/                        # gen_rauc_dev_pki.sh, deploy_to_pi.sh (dev RW), update_kiosk_data.sh, soak_monitor.sh
+├── docs/                           # Architecture, Pi 4 reference, JSON Schema & sample payload
+├── OS/README.md                    # Production vs Dev OS build, PKI, bmaptool & RAUC OTA workflow
+└── tests/                          # 6 CTest binaries (ASan/UBSan/TSan), Python IPC & 10-check system suite
 ```
 
 ---
 
 ## 4. Quick Start
 
-### 4.1. Build Reproducible Commercial OS Image (Yocto + `kas`)
+### 4.1. Build Reproducible OS Images (Yocto + `kas`)
 
 ```bash
 pip3 install kas
 
-# Build Read-Only SquashFS + RAUC A/B image for Raspberry Pi 4 (64-bit)
+# (Optional for local dev/staging OTA bundles) Generate ECDSA P-256 RAUC PKI into gitignored keys/
+./scripts/gen_rauc_dev_pki.sh
+
+# Build Production Read-Only SquashFS + RAUC A/B image (requires RAUC_KEY_FILE/CERT/KEYRING)
 kas build kas/mfds-rauc.yml
+
+# OR build Lab/Development image (debug-tweaks + externalsrc; NEVER ship to production)
+kas build kas/mfds-dev.yml
 ```
 
-See [OS/README.md](OS/README.md) for flashing instructions using `bmaptool`.
-- `src/ui/build/mfds-ui`
+See [OS/README.md](OS/README.md) for PKI configuration, flashing instructions using `bmaptool`, and `rauc install` OTA updates.
 
-### 4.3. Deploy to Raspberry Pi 4 Target
+### 4.2. Build Host Native Binaries & Sanitizer CTest Suites
 
 ```bash
-# Deploy binaries, driver, DTBO, configs & systemd units (native EGLFS service mode)
+# Host native applications (Qt 6.2 – 6.8 compatible)
+cmake -B build-agent -S src/agent -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-agent --parallel
+cmake -B build-ui    -S src/ui    -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-ui    --parallel
+
+# Host C++17 / Qt6 CTest suite (6 targets) under Release, ASan+UBSan, and TSan
+cmake -B build-rel  -S tests -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-rel  --parallel && ctest --test-dir build-rel  --output-on-failure
+cmake -B build-asan -S tests -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMFDS_ENABLE_ASAN=ON && cmake --build build-asan --parallel && ctest --test-dir build-asan --output-on-failure
+cmake -B build-tsan -S tests -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMFDS_ENABLE_TSAN=ON && cmake --build build-tsan --parallel && setarch x86_64 -R ctest --test-dir build-tsan --output-on-failure
+```
+
+### 4.3. Deploy to Development Raspberry Pi 4 Target (RW `mfds-image-dev` Only)
+
+> **Note:** `scripts/deploy_to_pi.sh` enforces a fail-fast check and aborts if the target runs an immutable Read-Only `squashfs` rootfs. Production units (`mfds-image`) must be updated exclusively via signed RAUC OTA bundles (`rauc install <bundle>.raucb`).
+
+```bash
+# Deploy binaries, driver, DTBO, configs & systemd units to RW dev target (EGLFS service mode)
 ./scripts/deploy_to_pi.sh <TARGET_IP> --service
 
-# Or launch interactive VNC preview on port 5900
-TARGET_IP=<TARGET_IP> ./scripts/deploy_to_pi.sh "$TARGET_IP" --vnc
+# Or launch unprivileged mfds-ui in VNC preview mode (firewalled to loopback; requires SSH tunnel)
+./scripts/deploy_to_pi.sh <TARGET_IP> --vnc
+ssh -N -L 5900:127.0.0.1:5900 root@<TARGET_IP>   # then connect VNC viewer to 127.0.0.1:5900
 
-# Push a live atomic JSON update over inotify IPC
+# Push a schema-validated, atomic JSON update over inotify IPC
 ./scripts/update_kiosk_data.sh <TARGET_IP> "SYSTEM NOTICE" "Live atomic sync verified."
 ```
 
@@ -147,7 +183,7 @@ TARGET_IP=<TARGET_IP> ./scripts/deploy_to_pi.sh "$TARGET_IP" --vnc
 ./tests/run_system_tests.sh
 ```
 
-The test suite validates shell syntax, DTS compilation, out-of-tree kernel module `modinfo`, JSON Schema contract compliance, Python atomic IPC resilience, strict `-Wall -Wextra -Wpedantic` cross-compilation of `mfds-agent` & `mfds-ui`, real POSIX `AF_UNIX` `SystemdNotifier` C++ host unit tests via CTest, and Yocto/`kas` YAML integrity.
+The 10-stage system suite validates shell script syntax (`bash -n` and `shellcheck` if installed), `dtc` overlay compilation, Yocto SDK cross-compilation of `mfds_ctrl.ko` (`modinfo` DT alias), JSON Schema contract compliance, Python atomic IPC resilience (`tests/test_atomic_ipc.py`), Yocto SDK cross-compilation of `mfds-agent` & `mfds-ui` (enforcing zero `libQt6Network` linkage), the 6 host CTest unit tests, `kas` YAML & `meta-mfds` security contracts, and zero dead legacy files.
 
 ---
 
@@ -157,43 +193,49 @@ The test suite validates shell syntax, DTS compilation, out-of-tree kernel modul
 
 | GPIO | Physical Pin | Function | Electrical / Kernel Configuration |
 | :--- | :---: | :--- | :--- |
-| **GPIO 17** | Pin 11 | Display Power Toggle Button | Active-Low (internal pull-up), threaded IRQ with 250ms debounce |
+| **GPIO 17** | Pin 11 | Display Power Toggle Button | Active-Low (internal pull-up), `delayed_work` 25ms settle + 250ms debounce |
 | **GPIO 27** | Pin 13 | Operational Status LED | Active-High, synchronized with `screen_power` state |
 | **UART0** | Pins 8 / 10 | Serial Debug Console | 115200 baud, 8N1 (GPIO 14 TX / GPIO 15 RX) |
 
 ### Sysfs Attributes (`/sys/devices/platform/mfds_ctrl/`)
 
-| Attribute | Mode | Description |
-| :--- | :---: | :--- |
-| `screen_power` | `RW` | `1` (active) / `0` (DPMS standby). Emits `sysfs_notify` for zero-polling `poll()` wakeups. |
-| `button_count` | `RO` | Monotonic counter of debounced physical button presses (`sysfs_notify` enabled). |
-| `led_state` | `RW` | Status LED hardware state (`0`/`1`), synchronized with `screen_power` (`sysfs_notify` enabled). |
-| `temp_mc` | `RO` | BCM2711 SoC core temperature in millidegrees Celsius (`thermal_zone_get_temp`). |
-| `temp_c` | `RO` | Human-readable SoC temperature string (e.g., `45.2 C`, negative-sign safe). |
-| `soc_temp` | `RO` | Standardized SoC telemetry alias for `mfds-agent` & deployment checks. |
-| `heartbeat` | `WO` | Userspace health keepalive timestamp (mutex-protected). |
+| Attribute | Mode | Permissions | Description |
+| :--- | :---: | :---: | :--- |
+| `screen_power` | `RW` | `0660 root:mfds-hw` | `1` (active) / `0` (DPMS standby). Emits `sysfs_notify` for zero-polling `poll()` wakeups. |
+| `led_state` | `RW` | `0660 root:mfds-hw` | Status LED hardware state (`0`/`1`), synchronized with `screen_power` (`sysfs_notify` enabled). |
+| `heartbeat` | `RW` | `0660 root:mfds-hw` | Userspace health keepalive timestamp (jiffies; mutex-protected `show`/`store`). |
+| `button_count` | `RO` | `0444 root:root` | Monotonic counter of debounced physical button presses (`sysfs_notify` enabled). |
+| `temp_mc` | `RO` | `0444 root:root` | BCM2711 SoC core temperature in millidegrees Celsius (`cpu-thermal` / `bcm2711_thermal`). |
+| `temp_c` | `RO` | `0444 root:root` | Human-readable SoC temperature string (e.g., `45.2 C`, negative-sign safe). |
+| `soc_temp` | `RO` | `0444 root:root` | Standardized SoC telemetry alias for `mfds-agent` & deployment checks. |
 
 ---
 
-## 6. Verification Status & Known Limitations
+## 6. Verification Status & Target Hardware Acceptance
 
-To maintain engineering transparency, the table below distinguishes what is **automatically verified in CI/local host** from what is **scaffolded for full Yocto image target bring-up**:
+To maintain strict engineering transparency, verification is split between **automated host/CI evidence** and **physical Raspberry Pi 4 target acceptance**:
 
-### Verified Automatically (`./tests/run_system_tests.sh`)
-- **ARM64 Cross-SDK Compilation (0 errors, 0 warnings under `-Wall -Wextra -Wpedantic`):**
-  - Out-of-tree Linux 6.6 kernel module `src/driver/mfds_ctrl.ko` (`modinfo` DT alias `of:N*T*Cmfds,kiosk-ctrl`) and `devicetree/mfds-kiosk-overlay.dtbo`.
-  - Edge daemon `src/agent/build/mfds-agent` (strict TLS, split state store, sysfs telemetry) and unprivileged UI `src/ui/build/mfds-ui` (verified zero `libQt6Network` linkage).
-- **5/5 Host C++17 / Qt6 CTest Binaries:**
-  - `test_systemd_notifier` (real `AF_UNIX` `SOCK_DGRAM` `READY=1`/`WATCHDOG=1`/`STOPPING=1` delivery)
-  - `test_atomic_state_store` (PID-scoped atomic rename, `time_slot` regex validation, `state.json` runtime split, `data.json.rejected` quarantine)
-  - `test_watchdog_gating` (render + data heartbeat failure gating)
-  - `test_data_manager` (`m_reloadPending` burst coalescing, granular `contentChanged` vs `telemetryChanged` isolation, corrupt JSON fallback)
-  - `test_sysfs_telemetry` (mock sysfs parsing & heartbeat writes)
-- **Contract & Ops Checks:** `docs/data_schema.json` validation, Python atomic IPC invariance (`tests/test_atomic_ipc.py`), `bash -n` across `scripts/*.sh`, `kas` YAML validation, and `systemd` hardening checks (`PrivateNetwork=yes`).
+### Host-Verified & CI-Enforced (MFDS v1.0.0)
+- **6/6 CTest Binaries across 3 Build Profiles (0 `-Wall -Wextra -Wpedantic` warnings):**
+  - **Release**, **ASan+UBSan**, and **TSan** (`setarch x86_64 -R` on host kernel) all pass 6/6:
+    - `systemd_notifier_agent` (`AF_UNIX SOCK_DGRAM`, `WATCHDOG_PID` validation)
+    - `atomic_state_store` (`0640` permissions, `1 MiB` payload cap, PID-scoped atomic rename, dir `fsync`, `data.json.rejected` quarantine)
+    - `watchdog_supervisor_ui` (render + data heartbeat gating via shared `SdNotify`)
+    - `data_manager_ui` (private `QThreadPool` shutdown safety under TSan, `active == true` filtering, `1 MiB` cap, watcher recovery, `agent_stale` > 60s)
+    - `sysfs_telemetry_agent` (`ENODEV`/EOF watcher recovery, `"45.2 C"` parsing, monotonic `<= 25s` keepalive emit, `heartbeat` writes)
+    - `weather_client_agent` (Open-Meteo JSON validation, range checks, ±20% jittered backoff bounds)
+- **10/10 System Test Suite (`./tests/run_system_tests.sh`):**
+  - Yocto SDK cross-builds of `mfds_ctrl.ko` (`modinfo` DT alias `of:N*T*Cmfds,kiosk-ctrl`), `mfds-agent`, and `mfds-ui` (enforcing zero `libQt6Network` linkage), `dtc` overlay compilation, `test_atomic_ipc.py`, `kas/*.yml` & `meta-mfds` security contract checks.
+- **Native Host Builds, QML & PKI Checks:**
+  - Host native builds of `mfds-agent` and `mfds-ui` (verified on Ubuntu Qt 6.2.4 with zero `libQt6Network` in `mfds-ui`), `qmllint` (0 warnings), and `scripts/gen_rauc_dev_pki.sh` + `openssl verify`.
+- **CI Pipeline (`.github/workflows/ci.yml`):**
+  - Enforces `shellcheck -S warning` across all shell scripts and `cppcheck` static analysis on `src/common`, `src/agent`, and `src/ui` (these two tools run in GitHub Actions `ubuntu-latest` when absent on a local host).
 
-### Scaffolded for Full Yocto Target Bring-Up (Known Limitations)
-- **RAUC A/B U-Boot Boot Script & PKI Keyring:** `kas/mfds-rauc.yml`, `meta-mfds/wic/mfds-ab.wks.in`, `rauc-conf.bbappend`, and `mfds-bundle.bb` provide the complete layer scaffolding, but production A/B rollback requires provisioning device-specific signing keys (`ca.cert.pem` / `key.pem`) and verifying the `boot.scr` U-Boot slot-switching script during a full `kas build` hardware bring-up.
-- **Physical HDMI DPMS vs. QML Blackout Overlay:** Pressing the GPIO 17 button immediately activates a full-screen `#000000` QML blackout overlay and pauses GPU marquee animations and 30s timers to prevent burn-in. Cutting physical HDMI TMDS signal power from unprivileged `mfds-ui` via `QPlatformScreen::setPowerState` / `vcgencmd` requires delegating DPMS ioctls via a privileged helper.
+### Pending Target Hardware Verification (Physical Pi 4 / CM4)
+- Full BitBake production image & `.raucb` bundle build (`kas build kas/mfds-rauc.yml`) with provisioned RAUC PKI.
+- Live `A -> B -> A` RAUC OTA upgrade and intentional `mfds-boot-healthcheck.service` failure rollback drill on physical Pi 4 hardware.
+- Unattended 72-hour 24/7 soak test on physical Pi 4 / CM4 (`scripts/soak_monitor.sh`).
+- **Physical HDMI TMDS vs. QML Blackout Overlay:** Pressing the GPIO 17 button activates a full-screen `#000000` QML blackout overlay (`visible: standbyOverlay.opacity < 1.0`) and pauses `NewsBanner`, `ClockWidget`, and schedule timers; cutting physical HDMI TMDS signal power from unprivileged `mfds-ui` would require delegating DRM DPMS ioctls to a privileged helper.
 
 ---
 

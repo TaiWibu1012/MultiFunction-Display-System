@@ -8,31 +8,58 @@ on:
 
 jobs:
   lint-and-contracts:
-    name: Shell Lint, Schema & Yocto YAML Contracts
+    name: Shell Lint, DTS, Schema, PKI & Yocto Contracts
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install lint, DTC, OpenSSL, and venv tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            shellcheck \
+            device-tree-compiler \
+            openssl \
+            python3-venv
+
       - name: Validate shell script syntax (bash -n)
         run: |
-          for script in scripts/*.sh; do
+          SHELL_FILES=(
+            scripts/*.sh
+            tests/run_system_tests.sh
+            meta-mfds/recipes-connectivity/wifi-up/files/wifi-up
+            meta-mfds/recipes-connectivity/tailscale/files/99-mfds-time-tailscale
+            meta-mfds/recipes-core/rauc/files/mfds-boot-healthcheck.sh
+          )
+          for script in "${SHELL_FILES[@]}"; do
             echo "Checking syntax: $script"
             bash -n "$script"
           done
 
-      - name: Run ShellCheck on scripts
+      - name: Run ShellCheck on all shell scripts
         run: |
-          shellcheck -S warning scripts/*.sh
+          shellcheck -S warning \
+            scripts/*.sh \
+            tests/run_system_tests.sh \
+            meta-mfds/recipes-connectivity/wifi-up/files/wifi-up \
+            meta-mfds/recipes-connectivity/tailscale/files/99-mfds-time-tailscale \
+            meta-mfds/recipes-core/rauc/files/mfds-boot-healthcheck.sh
 
-      - name: Install Python validation dependencies
+      - name: Verify Device Tree Overlay compilation (dtc)
         run: |
-          python3 -m pip install --upgrade pip
-          pip install jsonschema pyyaml
+          dtc -@ -I dts -O dtb -o /tmp/mfds-kiosk-overlay.dtbo devicetree/mfds-kiosk-overlay.dts
+          rm -f /tmp/mfds-kiosk-overlay.dtbo
+
+      - name: Install pinned Python validation dependencies in venv
+        run: |
+          python3 -m venv /tmp/ci-venv
+          /tmp/ci-venv/bin/pip install --upgrade pip
+          /tmp/ci-venv/bin/pip install "jsonschema>=4.23,<5" "PyYAML>=6.0,<7"
 
       - name: Validate docs/data_sample.json against docs/data_schema.json
         run: |
-          python3 - <<'EOF'
+          /tmp/ci-venv/bin/python3 - <<'EOF'
           import json
           import jsonschema
 
@@ -47,18 +74,40 @@ jobs:
 
       - name: Validate kas YAML configurations
         run: |
-          python3 - <<'EOF'
+          /tmp/ci-venv/bin/python3 - <<'EOF'
           import glob
           import yaml
 
           files = sorted(glob.glob("kas/*.yml") + glob.glob("kas/*.yaml"))
-          assert files, "No kas YAML files found"
+          assert len(files) >= 3, f"Expected >= 3 kas YAML files, found {files}"
           for path in files:
               with open(path, "r", encoding="utf-8") as f:
                   data = yaml.safe_load(f)
               assert isinstance(data, dict) and "header" in data, f"Invalid kas file: {path}"
               print(f"[PASS] Valid kas YAML: {path}")
           EOF
+
+      - name: Verify RAUC dev PKI generation and OpenSSL chain
+        run: |
+          ./scripts/gen_rauc_dev_pki.sh /tmp/ci_rauc_pki
+          openssl verify -CAfile /tmp/ci_rauc_pki/ca.cert.pem /tmp/ci_rauc_pki/development-1.cert.pem
+          rm -rf /tmp/ci_rauc_pki
+
+      - name: Security and Git index hygiene guards
+        run: |
+          if grep -rn "wget http://" meta-mfds/; then
+            echo "[FAIL] Plaintext HTTP wget clock sync found in meta-mfds/" >&2
+            exit 1
+          fi
+          if grep -q "debug-tweaks" meta-mfds/recipes-images/mfds-image.bb; then
+            echo "[FAIL] Production mfds-image.bb must NOT include debug-tweaks" >&2
+            exit 1
+          fi
+          if git ls-files --error-unmatch devicetree/mfds-kiosk-overlay.dtbo >/dev/null 2>&1; then
+            echo "[FAIL] Binary devicetree/mfds-kiosk-overlay.dtbo must NOT be tracked in Git" >&2
+            exit 1
+          fi
+          echo "[PASS] Security and Git index guards passed"
 
   atomic-ipc-test:
     name: Atomic IPC Resilience Test (Python)
@@ -67,17 +116,90 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install jsonschema
+      - name: Install pinned jsonschema in venv
         run: |
-          python3 -m pip install --upgrade pip
-          pip install jsonschema
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv /tmp/ci-venv
+          /tmp/ci-venv/bin/pip install --upgrade pip
+          /tmp/ci-venv/bin/pip install "jsonschema>=4.23,<5"
 
       - name: Run Atomic IPC unit tests
-        run: python3 tests/test_atomic_ipc.py
+        run: /tmp/ci-venv/bin/python3 tests/test_atomic_ipc.py
+
+  host-app-builds-and-qml:
+    name: Host Builds (mfds-agent, mfds-ui) & qmllint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build toolchain and Qt6 Declarative
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            g++ \
+            binutils \
+            qt6-base-dev \
+            qt6-declarative-dev \
+            qml6-module-qtquick \
+            qml6-module-qtquick-layouts \
+            qml6-module-qtquick-controls \
+            qml6-module-qtquick-templates \
+            qml6-module-qtquick-window
+          sudo apt-get install -y --no-install-recommends qt6-declarative-dev-tools || true
+
+      - name: Build mfds-agent (host)
+        run: |
+          cmake -B build-agent -S src/agent -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-agent --parallel
+
+      - name: Build mfds-ui (host) and enforce zero libQt6Network linkage
+        run: |
+          cmake -B build-ui -S src/ui -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-ui --parallel
+          if readelf -d build-ui/mfds-ui | grep -q "libQt6Network"; then
+            echo "[FAIL] SECURITY/ARCH VIOLATION: mfds-ui linked libQt6Network!" >&2
+            exit 1
+          fi
+          echo "[PASS] mfds-ui has zero libQt6Network linkage"
+
+      - name: Run qmllint on QML sources
+        run: |
+          QMLLINT_BIN="$(find /usr/lib/qt6 -name qmllint -print -quit 2>/dev/null || true)"
+          if [ -z "$QMLLINT_BIN" ]; then
+            QMLLINT_BIN="$(command -v qmllint6 || command -v qmllint || true)"
+          fi
+          if [ -z "$QMLLINT_BIN" ] || [ ! -x "$QMLLINT_BIN" ]; then
+            echo "[FAIL] qmllint binary not found" >&2
+            exit 1
+          fi
+          QML_IMPORT_ARGS=()
+          for qml_dir in /usr/lib/x86_64-linux-gnu/qt6/qml /usr/lib/qt6/qml; do
+            if [ -d "$qml_dir" ]; then
+              QML_IMPORT_ARGS+=(-I "$qml_dir")
+            fi
+          done
+          "$QMLLINT_BIN" --unqualified info "${QML_IMPORT_ARGS[@]}" src/ui/*.qml src/ui/components/*.qml
 
   host-unit-tests:
-    name: Host C++ / Qt6 Unit Tests (CTest)
+    name: Host C++ / Qt6 CTest (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Release
+            build_type: Release
+            cmake_flags: ""
+          - name: ASan + UBSan
+            build_type: Debug
+            cmake_flags: "-DMFDS_ENABLE_ASAN=ON"
+          - name: TSan
+            build_type: Debug
+            cmake_flags: "-DMFDS_ENABLE_TSAN=ON"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -91,10 +213,30 @@ jobs:
             g++ \
             qt6-base-dev
 
-      - name: Configure and build host unit tests
+      - name: Configure and build host unit tests (${{ matrix.name }})
         run: |
-          cmake -B build-tests -S tests -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -B build-tests -S tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            ${{ matrix.cmake_flags }}
           cmake --build build-tests --parallel
 
-      - name: Run CTest suite
+      - name: Run CTest suite (${{ matrix.name }})
         run: ctest --test-dir build-tests --output-on-failure
+
+  static-analysis:
+    name: Static Analysis (cppcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck
+
+      - name: Run cppcheck on src/common, src/agent, and src/ui
+        run: |
+          cppcheck --enable=warning,performance,portability --error-exitcode=1 \
+            -I include -I src/common -I src/agent -I src/ui \
+            src/common src/agent src/ui

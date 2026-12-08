@@ -12,7 +12,7 @@
 *.out
 *.app
 
-# Linux Kernel Out-of-tree Module Build Artifacts
+# Linux Kernel Out-of-tree Module & Device Tree Build Artifacts
 *.ko
 *.mod
 *.mod.c
@@ -23,6 +23,7 @@ Module.symvers
 .tmp_versions/
 *.ko.cmd
 .cache.mk
+*.dtbo
 
 # CMake & Ninja Build Artifacts
 build/
@@ -76,13 +77,16 @@ tmp/
 *.log
 *.bak
 *.tmp
+__pycache__/
+*.pyc
 
 # Personal / academic docs (kept locally, excluded from GitHub; keep data_sample.json & data_schema.json)
 docs/*.md
 docs/academic/
 
-# Signed OTA Bundles
+# Signed OTA Bundles & Local Dev RAUC PKI Keys
 *.raucb
+keys/
 
 # Local AI Agent Symlink
 .agent
