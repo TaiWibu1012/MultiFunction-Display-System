@@ -243,7 +243,9 @@ jobs:
           cppcheck --enable=warning,performance,portability --error-exitcode=1 \
             --library=qt \
             -DQT_VERSION=0x060800 \
-            '-DQT_VERSION_CHECK(a,b,c)=(((a)<<16)|((b)<<8)|(c))' \
+            -DQ_OBJECT= \
+            -Dslots= \
+            -Dsignals=public \
             --suppress=missingIncludeSystem \
             -I include -I src/common -I src/agent -I src/ui \
             src/common src/agent src/ui

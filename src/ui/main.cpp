@@ -109,7 +109,7 @@ int main(int argc, char *argv[])
 
     const QUrl url(QStringLiteral("qrc:/qt/qml/MultiFunctionDisplay/Main.qml"));
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+#if defined(QT_VERSION) && (QT_VERSION >= 0x060400)
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
         &app, []() {
             qCritical() << "[Main] FATAL: Failed to instantiate QML root object!";

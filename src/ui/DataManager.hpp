@@ -11,11 +11,14 @@
 #include <QSocketNotifier>
 #include <QTimer>
 #include <QDebug>
-#include <QThreadPool>
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 class DataManager : public QObject
 {
@@ -98,6 +101,7 @@ private:
 
     void loadDefaults();
     void setupWatchers();
+    void enqueueIoTask(std::function<void()> task);
 
     const QString m_canonicalPath;
     const QString m_stateFilePath;
@@ -128,7 +132,11 @@ private:
         QJsonObject stateRoot;
     };
 
-    QThreadPool m_ioPool;
+    std::mutex m_queueMutex;
+    std::condition_variable m_queueCv;
+    std::deque<std::function<void()>> m_ioQueue;
+    bool m_stopWorker{false};
+    std::thread m_ioWorker;
     int m_ioNotifyPipe[2]{-1, -1};
     QSocketNotifier *m_ioNotifier{nullptr};
     std::shared_ptr<std::atomic<bool>> m_alive;

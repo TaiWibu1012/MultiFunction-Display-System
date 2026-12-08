@@ -135,7 +135,26 @@ DataManager::DataManager(QObject *parent)
 {
     m_parentDirPath = QFileInfo(m_canonicalPath).absolutePath();
     m_stateParentDirPath = QFileInfo(m_stateFilePath).absolutePath();
-    m_ioPool.setMaxThreadCount(1);
+
+    m_ioWorker = std::thread([this]() {
+        while (true) {
+            std::function<void()> task;
+            {
+                std::unique_lock<std::mutex> lock(m_queueMutex);
+                m_queueCv.wait(lock, [this]() {
+                    return m_stopWorker || !m_ioQueue.empty();
+                });
+                if (m_stopWorker && m_ioQueue.empty()) {
+                    return;
+                }
+                task = std::move(m_ioQueue.front());
+                m_ioQueue.pop_front();
+            }
+            if (task) {
+                task();
+            }
+        }
+    });
 
     if (::pipe(m_ioNotifyPipe) == 0) {
         if (::fcntl(m_ioNotifyPipe[0], F_SETFD, FD_CLOEXEC) != 0 ||
@@ -195,7 +214,14 @@ DataManager::~DataManager()
         delete m_ioNotifier;
         m_ioNotifier = nullptr;
     }
-    m_ioPool.waitForDone(-1);
+    {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        m_stopWorker = true;
+    }
+    m_queueCv.notify_all();
+    if (m_ioWorker.joinable()) {
+        m_ioWorker.join();
+    }
     if (m_ioNotifyPipe[0] >= 0) {
         ::close(m_ioNotifyPipe[0]);
         m_ioNotifyPipe[0] = -1;
@@ -329,6 +355,18 @@ void DataManager::checkWatcherHealth()
     }
 }
 
+void DataManager::enqueueIoTask(std::function<void()> task)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_queueMutex);
+        if (m_stopWorker) {
+            return;
+        }
+        m_ioQueue.push_back(std::move(task));
+    }
+    m_queueCv.notify_one();
+}
+
 void DataManager::reload()
 {
     if (m_reloadInProgress) {
@@ -349,8 +387,8 @@ void DataManager::reload()
     const std::shared_ptr<PendingIo> ioState = m_ioState;
     const int notifyWriteFd = m_ioNotifyPipe[1];
 
-    // Offload disk I/O and JSON deserialization to dedicated single-thread IO pool
-    m_ioPool.start([alive, ioState, notifyWriteFd, targetFile]() {
+    // Offload disk I/O and JSON deserialization to dedicated single-thread IO worker
+    enqueueIoTask([alive, ioState, notifyWriteFd, targetFile]() {
         if (!alive->load(std::memory_order_acquire)) {
             return;
         }
@@ -441,7 +479,7 @@ void DataManager::reloadState()
     const std::shared_ptr<PendingIo> ioState = m_ioState;
     const int notifyWriteFd = m_ioNotifyPipe[1];
 
-    m_ioPool.start([alive, ioState, notifyWriteFd, targetFile]() {
+    enqueueIoTask([alive, ioState, notifyWriteFd, targetFile]() {
         if (!alive->load(std::memory_order_acquire)) {
             return;
         }
