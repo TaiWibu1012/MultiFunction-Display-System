@@ -4,6 +4,7 @@ test -n "${BOOT_ORDER}" || setenv BOOT_ORDER "A B"
 test -n "${BOOT_A_LEFT}" || setenv BOOT_A_LEFT 3
 test -n "${BOOT_B_LEFT}" || setenv BOOT_B_LEFT 3
 
+setenv slot_part
 setenv bootpart
 setenv raucslot
 
@@ -14,6 +15,7 @@ for BOOT_SLOT in "${BOOT_ORDER}"; do
     if itest ${BOOT_A_LEFT} -gt 0; then
       setexpr BOOT_A_LEFT ${BOOT_A_LEFT} - 1
       echo "Found valid RAUC slot A"
+      setenv slot_part "2"
       setenv bootpart "/dev/mmcblk0p2"
       setenv raucslot "A"
     fi
@@ -21,6 +23,7 @@ for BOOT_SLOT in "${BOOT_ORDER}"; do
     if itest ${BOOT_B_LEFT} -gt 0; then
       setexpr BOOT_B_LEFT ${BOOT_B_LEFT} - 1
       echo "Found valid RAUC slot B"
+      setenv slot_part "3"
       setenv bootpart "/dev/mmcblk0p3"
       setenv raucslot "B"
     fi
@@ -30,13 +33,21 @@ done
 if test -n "${bootpart}"; then
   setenv bootargs "${bootargs} root=${bootpart} rootfstype=squashfs rauc.slot=${raucslot}"
   saveenv
+  if test ! -e @@BOOT_MEDIA@@ 0:1 uboot-redund.env; then
+    saveenv
+  fi
 else
-  echo "No valid RAUC slot found. Resetting tries to 3..."
-  setenv BOOT_A_LEFT 3
-  setenv BOOT_B_LEFT 3
-  saveenv
-  reset
+  echo "No valid RAUC slot found. Last-resort recovery boot of slot A without saveenv."
+  setenv slot_part "2"
+  setenv bootpart "/dev/mmcblk0p2"
+  setenv raucslot "A"
+  setenv bootargs "${bootargs} root=${bootpart} rootfstype=squashfs rauc.slot=${raucslot}"
 fi
 
-fatload @@BOOT_MEDIA@@ 0:1 ${kernel_addr_r} @@KERNEL_IMAGETYPE@@
+if sqfsload @@BOOT_MEDIA@@ 0:${slot_part} ${kernel_addr_r} /boot/@@KERNEL_IMAGETYPE@@; then
+  echo "Loaded kernel from rootfs slot ${raucslot}"
+else
+  echo "sqfsload failed for slot ${raucslot}; falling back to FAT boot partition"
+  fatload @@BOOT_MEDIA@@ 0:1 ${kernel_addr_r} @@KERNEL_IMAGETYPE@@
+fi
 @@KERNEL_BOOTCMD@@ ${kernel_addr_r} - ${fdt_addr}

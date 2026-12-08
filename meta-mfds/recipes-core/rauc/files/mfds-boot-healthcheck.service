@@ -1,0 +1,19 @@
+[Unit]
+Description=MFDS Boot Healthcheck Gate for RAUC boot-complete.target
+Documentation=https://github.com/mfds/MultiFunction-Display-System
+After=mfds-agent.service mfds-ui.service
+Wants=mfds-agent.service mfds-ui.service
+Before=boot-complete.target
+OnFailure=reboot.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mfds-boot-healthcheck.sh
+TimeoutStartSec=120s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mfds-boot-healthcheck
+
+[Install]
+RequiredBy=boot-complete.target

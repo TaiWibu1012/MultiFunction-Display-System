@@ -29,7 +29,13 @@ local_conf_header:
     # Persistent /data partition mountpoint (mmcblk0p4)
     MFDS_DATA_PARTITION = "/dev/mmcblk0p4"
 
-    # RAUC signing credentials (override via environment or CI secrets in production)
-    # RAUC_KEY_FILE = "${TOPDIR}/../keys/development-1.key.pem"
-    # RAUC_CERT_FILE = "${TOPDIR}/../keys/development-1.cert.pem"
-    # RAUC_KEYRING_FILE = "${TOPDIR}/../keys/ca.cert.pem"
+    # Health-gated RAUC boot-complete.target + slot-local kernel/DTBs for Method A (sqfsload)
+    IMAGE_INSTALL:append = " mfds-boot-healthcheck kernel-image kernel-devicetree"
+
+    # RAUC signing & verification credentials (dummy keyring is rejected by rauc-conf):
+    # - Local dev/staging PKI: run ./scripts/gen_rauc_dev_pki.sh (creates ${MFDS_REPO_DIR}/keys/*)
+    #   and uncomment or pass via kas/BitBake env (BB_ENV_PASSTHROUGH_ADDITIONS):
+    #     RAUC_KEY_FILE     = "${MFDS_REPO_DIR}/keys/development-1.key.pem"
+    #     RAUC_CERT_FILE    = "${MFDS_REPO_DIR}/keys/development-1.cert.pem"
+    #     RAUC_KEYRING_FILE = "${MFDS_REPO_DIR}/keys/ca.cert.pem"
+    # - Production CI: inject real HSM/CI paths via BB_ENV_PASSTHROUGH_ADDITIONS="RAUC_KEY_FILE RAUC_CERT_FILE RAUC_KEYRING_FILE"
