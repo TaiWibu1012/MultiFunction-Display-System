@@ -12,6 +12,8 @@ find_package(Qt6 REQUIRED COMPONENTS Core Network)
 
 add_executable(mfds-agent
     main.cpp
+    ../common/SdNotify.hpp
+    ../common/SdNotify.cpp
     ../common/SystemdNotifier.hpp
     ../common/SystemdNotifier.cpp
     AtomicStateStore.hpp

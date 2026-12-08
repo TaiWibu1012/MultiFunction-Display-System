@@ -6,6 +6,8 @@
 #include <QJsonParseError>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRandomGenerator>
+#include <QSslConfiguration>
 #include <QSslError>
 
 #include <algorithm>
@@ -77,6 +79,19 @@ void mapWmoWeatherCode(int weatherCode, QString &iconOut, QString &descOut)
 }
 } // namespace
 
+bool WeatherData::isStale(qint64 maxAgeSec) const
+{
+    if (!valid || updatedAt.isEmpty()) {
+        return true;
+    }
+    const QDateTime updated = QDateTime::fromString(updatedAt, Qt::ISODate);
+    if (!updated.isValid()) {
+        return true;
+    }
+    const qint64 ageSec = updated.toUTC().secsTo(QDateTime::currentDateTimeUtc());
+    return ageSec > maxAgeSec;
+}
+
 QJsonObject WeatherData::toJson() const
 {
     QJsonObject obj;
@@ -86,6 +101,7 @@ QJsonObject WeatherData::toJson() const
     obj.insert(QStringLiteral("description"), description);
     obj.insert(QStringLiteral("text"), text);
     obj.insert(QStringLiteral("updated_at"), updatedAt);
+    obj.insert(QStringLiteral("stale"), isStale());
     return obj;
 }
 
@@ -150,6 +166,11 @@ void WeatherClient::fetchWeather()
     }
 
     QNetworkRequest request(m_endpointUrl);
+    QSslConfiguration sslCfg = QSslConfiguration::defaultConfiguration();
+    sslCfg.setProtocol(QSsl::TlsV1_2OrLater);
+    request.setSslConfiguration(sslCfg);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::ManualRedirectPolicy);
     request.setTransferTimeout(kTransferTimeoutMs);
     request.setHeader(QNetworkRequest::UserAgentHeader,
                       QStringLiteral("mfds-agent/1.0 (Linux; Qt6)"));
@@ -188,6 +209,12 @@ void WeatherClient::onNetworkReply(QNetworkReply *reply)
         return;
     }
 
+    if (reply->attribute(QNetworkRequest::RedirectionTargetAttribute).isValid()) {
+        reply->deleteLater();
+        handleFailure(QStringLiteral("Rejected unexpected HTTP redirect from weather endpoint"));
+        return;
+    }
+
     if (statusCode != 200) {
         reply->deleteLater();
         handleFailure(QStringLiteral("Unexpected HTTP status code: %1").arg(statusCode));
@@ -222,12 +249,22 @@ void WeatherClient::onNetworkReply(QNetworkReply *reply)
     scheduleNextFetch(kSuccessRefreshMs);
 }
 
+int WeatherClient::computeNextBackoffMs(int currentBackoffMs, double jitterFactor)
+{
+    const int clampedBase = std::clamp(currentBackoffMs, 1000, kMaxBackoffMs);
+    const double safeJitter = std::isfinite(jitterFactor) ? jitterFactor : 0.0;
+    const double clampedJitter = std::clamp(safeJitter, -0.2, 0.2);
+    const double jittered = static_cast<double>(clampedBase) * (1.0 + clampedJitter);
+    return std::clamp(static_cast<int>(std::llround(jittered)), 1000, kMaxBackoffMs);
+}
+
 void WeatherClient::handleFailure(const QString &reason)
 {
-    qWarning() << "[WeatherClient]" << reason << "- retrying in" << (m_backoffMs / 1000) << "s";
+    const double jitterFactor = (QRandomGenerator::global()->generateDouble() * 0.4) - 0.2;
+    const int delayMs = computeNextBackoffMs(m_backoffMs, jitterFactor);
+    qWarning() << "[WeatherClient]" << reason << "- retrying in" << (delayMs / 1000.0) << "s";
     emit fetchFailed(reason);
 
-    const int delayMs = m_backoffMs;
     m_backoffMs = std::min(m_backoffMs * 2, kMaxBackoffMs);
     scheduleNextFetch(delayMs);
 }
@@ -236,6 +273,10 @@ WeatherData WeatherClient::parseOpenMeteoResponse(const QByteArray &payload, boo
 {
     if (ok != nullptr) {
         *ok = false;
+    }
+
+    if (payload.isEmpty() || payload.size() > kMaxPayloadBytes) {
+        return {};
     }
 
     QJsonParseError parseError{};

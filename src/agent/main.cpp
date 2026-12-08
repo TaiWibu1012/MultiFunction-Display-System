@@ -39,6 +39,10 @@ bool installSignalHandlers()
     sa.sa_flags = SA_RESTART;
 
     if (::sigaction(SIGTERM, &sa, nullptr) != 0 || ::sigaction(SIGINT, &sa, nullptr) != 0) {
+        ::close(g_signalPipe[0]);
+        ::close(g_signalPipe[1]);
+        g_signalPipe[0] = -1;
+        g_signalPipe[1] = -1;
         return false;
     }
     return true;

@@ -1,6 +1,7 @@
 #ifndef MFDS_AGENT_SYSFS_TELEMETRY_HPP
 #define MFDS_AGENT_SYSFS_TELEMETRY_HPP
 
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
 #include <QSocketNotifier>
@@ -40,6 +41,8 @@ public:
     const TelemetryData &latestTelemetry() const;
     void setWatchdogMode(const QString &mode);
     void setIpcStatus(const QString &status);
+    void setKeepaliveIntervalMs(qint64 intervalMs);
+    bool isScreenPowerWatcherActive() const;
 
 signals:
     void telemetryChanged(const TelemetryData &data);
@@ -61,10 +64,13 @@ private:
     QString m_sysfsBasePath;
     TelemetryData m_data;
     QTimer m_pollTimer;
+    QElapsedTimer m_lastEmitTimer;
+    qint64 m_keepaliveIntervalMs = 25000;
     int m_screenPowerFd = -1;
     std::unique_ptr<QSocketNotifier> m_screenPowerNotifier;
     std::uint64_t m_heartbeatSeq = 0;
     bool m_running = false;
+    bool m_loggedMissingSysfs = false;
 };
 
 #endif // MFDS_AGENT_SYSFS_TELEMETRY_HPP

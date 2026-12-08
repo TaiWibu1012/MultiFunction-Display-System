@@ -15,6 +15,7 @@
 
 namespace {
 constexpr int kTelemetryRefreshMs = 5000;
+constexpr qint64 kDefaultKeepaliveEmitMs = 25000;
 constexpr const char *kFallbackThermalZone = "/sys/class/thermal/thermal_zone0/temp";
 } // namespace
 
@@ -31,7 +32,8 @@ QJsonObject TelemetryData::toJson() const
 }
 
 SysfsTelemetry::SysfsTelemetry(const QString &sysfsBasePath, QObject *parent)
-    : QObject(parent)
+    : QObject(parent),
+      m_keepaliveIntervalMs(kDefaultKeepaliveEmitMs)
 {
     if (!sysfsBasePath.trimmed().isEmpty()) {
         m_sysfsBasePath = QDir::cleanPath(sysfsBasePath.trimmed());
@@ -59,6 +61,7 @@ void SysfsTelemetry::start()
         return;
     }
     m_running = true;
+    m_lastEmitTimer.start();
 
     openScreenPowerWatcher();
     refreshAndEmit(true);
@@ -88,6 +91,16 @@ void SysfsTelemetry::setIpcStatus(const QString &status)
     m_data.ipcStatus = status;
 }
 
+void SysfsTelemetry::setKeepaliveIntervalMs(qint64 intervalMs)
+{
+    m_keepaliveIntervalMs = std::max<qint64>(1, intervalMs);
+}
+
+bool SysfsTelemetry::isScreenPowerWatcherActive() const
+{
+    return m_screenPowerFd >= 0 && m_screenPowerNotifier != nullptr;
+}
+
 void SysfsTelemetry::openScreenPowerWatcher()
 {
     closeScreenPowerWatcher();
@@ -97,10 +110,15 @@ void SysfsTelemetry::openScreenPowerWatcher()
 
     const int fd = ::open(encodedPath.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
-        qInfo() << "[SysfsTelemetry] Driver sysfs not present at" << path
-                << "- running in host fallback mode";
+        if (!m_loggedMissingSysfs) {
+            qInfo() << "[SysfsTelemetry] Driver sysfs not present at" << path
+                    << "- running in host fallback mode";
+            m_loggedMissingSysfs = true;
+        }
         return;
     }
+
+    m_loggedMissingSysfs = false;
 
     // Perform initial read from offset 0 to clear sysfs poll state before arming notifier.
     std::array<char, 32> buf{};
@@ -130,20 +148,31 @@ void SysfsTelemetry::closeScreenPowerWatcher()
 
 void SysfsTelemetry::onScreenPowerEvent()
 {
-    if (m_screenPowerFd >= 0) {
-        std::array<char, 32> buf{};
-        const ssize_t n = ::pread(m_screenPowerFd, buf.data(), buf.size() - 1, 0);
-        if (n > 0) {
-            const QString val = QString::fromLatin1(buf.data(), static_cast<int>(n)).trimmed();
-            m_data.screenPower = (val != QLatin1String("0"));
-        }
+    if (m_screenPowerFd < 0) {
+        return;
     }
+
+    std::array<char, 32> buf{};
+    const ssize_t n = ::pread(m_screenPowerFd, buf.data(), buf.size() - 1, 0);
+    if (n <= 0) {
+        const int savedErr = errno;
+        qWarning() << "[SysfsTelemetry] screen_power watcher pread returned" << n
+                   << "(errno=" << savedErr << ") - closing watcher to prevent busy-loop";
+        closeScreenPowerWatcher();
+        return;
+    }
+
+    const QString val = QString::fromLatin1(buf.data(), static_cast<int>(n)).trimmed();
+    m_data.screenPower = (val != QLatin1String("0"));
 
     refreshAndEmit(true);
 }
 
 void SysfsTelemetry::onPeriodicRefresh()
 {
+    if (m_screenPowerFd < 0) {
+        openScreenPowerWatcher();
+    }
     writeHeartbeatIfWritable();
     refreshAndEmit(false);
 }
@@ -154,7 +183,7 @@ bool SysfsTelemetry::readSysfsString(const QString &filePath, QString &valueOut)
     if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return false;
     }
-    valueOut = QString::fromLatin1(file.readAll()).trimmed();
+    valueOut = QString::fromUtf8(file.readAll()).trimmed();
     return !valueOut.isEmpty();
 }
 
@@ -172,8 +201,14 @@ double SysfsTelemetry::readSocTempC() const
     }
 
     if (readSysfsString(base.filePath(QStringLiteral("soc_temp")), raw)) {
+        QString cleaned = raw;
+        cleaned.remove(QStringLiteral("°C"));
+        cleaned.remove(QChar(0x00B0));
+        cleaned.remove(QLatin1Char('C'));
+        cleaned = cleaned.trimmed();
+
         bool ok = false;
-        const double val = raw.toDouble(&ok);
+        const double val = cleaned.toDouble(&ok);
         if (ok && std::isfinite(val)) {
             const double tempC = (val > 200.0) ? (val / 1000.0) : val;
             return std::round(tempC * 10.0) / 10.0;
@@ -235,7 +270,10 @@ void SysfsTelemetry::refreshAndEmit(bool forceEmit)
     const bool newScreenPower = readScreenPower(m_data.screenPower);
     const int newButtonCount = readButtonCount(m_data.buttonCount);
 
+    const bool keepaliveDue =
+        !m_lastEmitTimer.isValid() || m_lastEmitTimer.elapsed() >= m_keepaliveIntervalMs;
     const bool changed = forceEmit ||
+                         keepaliveDue ||
                          std::abs(newTemp - m_data.socTempC) >= 0.1 ||
                          newScreenPower != m_data.screenPower ||
                          newButtonCount != m_data.buttonCount;
@@ -246,6 +284,7 @@ void SysfsTelemetry::refreshAndEmit(bool forceEmit)
     m_data.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 
     if (changed) {
+        m_lastEmitTimer.restart();
         emit telemetryChanged(m_data);
     }
 }

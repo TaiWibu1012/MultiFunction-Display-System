@@ -117,6 +117,30 @@ int main()
         std::cout << "  [PASS] Explicit socketPathOverride delivered WATCHDOG=1." << std::endl;
     }
 
+    // Test 4: WATCHDOG_PID match/mismatch and strict WATCHDOG_USEC validation
+    {
+        REQUIRE(::setenv("WATCHDOG_USEC", "15000000", 1) == 0);
+
+        const std::string otherPid = std::to_string(::getpid() + 1);
+        REQUIRE(::setenv("WATCHDOG_PID", otherPid.c_str(), 1) == 0);
+        SystemdNotifier notifier;
+        REQUIRE(notifier.watchdogIntervalUs() == 0);
+
+        REQUIRE(::setenv("WATCHDOG_PID", "invalid_pid", 1) == 0);
+        REQUIRE(notifier.watchdogIntervalUs() == 0);
+
+        const std::string myPid = std::to_string(::getpid());
+        REQUIRE(::setenv("WATCHDOG_PID", myPid.c_str(), 1) == 0);
+        REQUIRE(notifier.watchdogIntervalUs() == 15000000ULL);
+
+        REQUIRE(::setenv("WATCHDOG_USEC", "0", 1) == 0);
+        REQUIRE(notifier.watchdogIntervalUs() == 0);
+
+        ::unsetenv("WATCHDOG_PID");
+        ::unsetenv("WATCHDOG_USEC");
+        std::cout << "  [PASS] WATCHDOG_PID match/mismatch and strict WATCHDOG_USEC verified." << std::endl;
+    }
+
     ::close(serverFd);
     ::unlink(sockPath.c_str());
 

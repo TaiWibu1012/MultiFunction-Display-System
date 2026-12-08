@@ -12,10 +12,12 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <cmath>
 #include <cstdlib>
@@ -115,6 +117,51 @@ int main(int argc, char *argv[])
     REQUIRE(json.value(QStringLiteral("ipc_status")).toString() == QStringLiteral("synced"));
     REQUIRE(!json.value(QStringLiteral("updated_at")).toString().isEmpty());
     std::cout << "  [PASS] Test 3: TelemetryData::toJson() matches schema contract." << std::endl;
+
+    // Test 4: soc_temp fallback parses "45.2 C" and "46.8 °C" when temp_mc is absent
+    QFile::remove(dir.filePath(QStringLiteral("temp_mc")));
+    writeTextFile(dir.filePath(QStringLiteral("soc_temp")), "45.2 C\n");
+    REQUIRE(QMetaObject::invokeMethod(&telemetry, "onPeriodicRefresh", Qt::DirectConnection));
+    REQUIRE(std::abs(telemetry.latestTelemetry().socTempC - 45.2) < 1e-6);
+
+    writeTextFile(dir.filePath(QStringLiteral("soc_temp")), "46.8 \xC2\xB0" "C\n");
+    REQUIRE(QMetaObject::invokeMethod(&telemetry, "onPeriodicRefresh", Qt::DirectConnection));
+    REQUIRE(std::abs(telemetry.latestTelemetry().socTempC - 46.8) < 1e-6);
+    std::cout << "  [PASS] Test 4: soc_temp parsed '45.2 C' and '46.8 °C' cleanly." << std::endl;
+
+    // Test 5: ENODEV / screen_power removal closes watcher and recovers when recreated
+    REQUIRE(telemetry.isScreenPowerWatcherActive());
+    writeTextFile(dir.filePath(QStringLiteral("screen_power")), "");
+    QFile::remove(dir.filePath(QStringLiteral("screen_power")));
+    REQUIRE(QMetaObject::invokeMethod(&telemetry, "onScreenPowerEvent", Qt::DirectConnection));
+    REQUIRE(!telemetry.isScreenPowerWatcherActive());
+
+    // Periodic refresh while missing must not crash or re-arm watcher
+    REQUIRE(QMetaObject::invokeMethod(&telemetry, "onPeriodicRefresh", Qt::DirectConnection));
+    REQUIRE(!telemetry.isScreenPowerWatcherActive());
+
+    // Recreate screen_power -> periodic refresh re-arms watcher & updates value
+    writeTextFile(dir.filePath(QStringLiteral("screen_power")), "0\n");
+    REQUIRE(QMetaObject::invokeMethod(&telemetry, "onPeriodicRefresh", Qt::DirectConnection));
+    REQUIRE(telemetry.isScreenPowerWatcherActive());
+    REQUIRE(telemetry.latestTelemetry().screenPower == false);
+    std::cout << "  [PASS] Test 5: screen_power watcher closed on EOF/ENODEV and recovered on recreation."
+              << std::endl;
+
+    // Test 6: Monotonic keepalive emission even when telemetry values are unchanged
+    telemetry.setKeepaliveIntervalMs(40);
+    const int beforeKeepalive = signalCount;
+    REQUIRE(QMetaObject::invokeMethod(&telemetry, "onPeriodicRefresh", Qt::DirectConnection));
+    REQUIRE(signalCount == beforeKeepalive);
+
+    QEventLoop loop;
+    QTimer::singleShot(60, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    REQUIRE(QMetaObject::invokeMethod(&telemetry, "onPeriodicRefresh", Qt::DirectConnection));
+    REQUIRE(signalCount == beforeKeepalive + 1);
+    std::cout << "  [PASS] Test 6: Monotonic keepalive emitted telemetryChanged when values unchanged."
+              << std::endl;
 
     telemetry.stop();
     qunsetenv("MFDS_SYSFS_PATH");

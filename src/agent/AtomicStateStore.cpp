@@ -22,6 +22,7 @@ constexpr const char *kDefaultRuntimeStateDir = "/run/mfds";
 constexpr const char *kDataFileName = "data.json";
 constexpr const char *kStateFileName = "state.json";
 constexpr int kMaxAllowedFailures = 3;
+constexpr qint64 kMaxJsonBytes = 1 * 1024 * 1024;
 
 bool isValidPriority(const QString &priority)
 {
@@ -49,13 +50,34 @@ void setError(QString *errorOut, const QString &message)
     }
 }
 
-void fsyncDirectoryBestEffort(const QByteArray &dirPath)
+bool fsyncDirectory(const QByteArray &dirPath, QString *errorOut)
 {
     const int dirFd = ::open(dirPath.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dirFd >= 0) {
-        (void)::fsync(dirFd);
-        ::close(dirFd);
+    if (dirFd < 0) {
+        setError(errorOut, QStringLiteral("open(%1) for dir fsync failed: %2")
+                               .arg(QFile::decodeName(dirPath),
+                                    QString::fromLocal8Bit(std::strerror(errno))));
+        return false;
     }
+
+    if (::fsync(dirFd) != 0) {
+        const int savedErr = errno;
+        ::close(dirFd);
+        setError(errorOut, QStringLiteral("fsync(%1) failed: %2")
+                               .arg(QFile::decodeName(dirPath),
+                                    QString::fromLocal8Bit(std::strerror(savedErr))));
+        return false;
+    }
+
+    if (::close(dirFd) != 0) {
+        const int savedErr = errno;
+        setError(errorOut, QStringLiteral("close(%1) after dir fsync failed: %2")
+                               .arg(QFile::decodeName(dirPath),
+                                    QString::fromLocal8Bit(std::strerror(savedErr))));
+        return false;
+    }
+
+    return true;
 }
 
 void preserveRejectedFile(const QString &sourcePath, const QString &reason)
@@ -144,13 +166,32 @@ bool AtomicStateStore::loadExisting(QJsonObject &outRoot, QString *errorOut) con
         return false;
     }
 
+    if (file.size() > kMaxJsonBytes) {
+        const QString errMsg = QStringLiteral("State file %1 size (%2 bytes) exceeds %3 byte cap")
+                                   .arg(m_dataFilePath)
+                                   .arg(file.size())
+                                   .arg(kMaxJsonBytes);
+        preserveRejectedFile(m_dataFilePath, errMsg);
+        setError(errorOut, errMsg);
+        return false;
+    }
+
     if (!file.open(QIODevice::ReadOnly)) {
         setError(errorOut, QStringLiteral("Failed to open %1: %2").arg(m_dataFilePath, file.errorString()));
         return false;
     }
 
-    const QByteArray raw = file.readAll();
+    const QByteArray raw = file.read(kMaxJsonBytes + 1);
     file.close();
+
+    if (raw.size() > kMaxJsonBytes) {
+        const QString errMsg = QStringLiteral("State file %1 payload exceeds %2 byte cap")
+                                   .arg(m_dataFilePath)
+                                   .arg(kMaxJsonBytes);
+        preserveRejectedFile(m_dataFilePath, errMsg);
+        setError(errorOut, errMsg);
+        return false;
+    }
 
     QJsonParseError parseError{};
     const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
@@ -334,7 +375,7 @@ bool AtomicStateStore::writeJsonFileAtomic(const QString &targetDir,
     const QByteArray tmpPath = QFile::encodeName(tmpPathStr);
     const QByteArray targetPath = QFile::encodeName(targetPathStr);
 
-    const int fd = ::open(tmpPath.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    const int fd = ::open(tmpPath.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
     if (fd < 0) {
         ++m_consecutiveFailures;
         setError(errorOut, QStringLiteral("open(%1) failed: %2")
@@ -391,7 +432,13 @@ bool AtomicStateStore::writeJsonFileAtomic(const QString &targetDir,
     }
 
     if (syncToDisk) {
-        fsyncDirectoryBestEffort(QFile::encodeName(targetDir));
+        QString dirErr;
+        if (!fsyncDirectory(QFile::encodeName(targetDir), &dirErr)) {
+            qWarning() << "[AtomicStateStore]" << dirErr;
+            ++m_consecutiveFailures;
+            setError(errorOut, dirErr);
+            return false;
+        }
     }
 
     m_consecutiveFailures = 0;

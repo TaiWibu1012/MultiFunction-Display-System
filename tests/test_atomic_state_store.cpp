@@ -21,6 +21,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <sys/stat.h>
 
 #define REQUIRE(cond)                                                                              \
     do {                                                                                           \
@@ -169,6 +170,36 @@ int main()
     REQUIRE(store.consecutiveFailures() == 0);
     REQUIRE(store.isHealthy());
     std::cout << "  [PASS] Recovery atomic write restored store health." << std::endl;
+
+    // Test 7: File permissions are strictly 0640 (owner RW, group R, world 0)
+    {
+        struct stat stData {};
+        REQUIRE(::stat(store.dataFilePath().toLocal8Bit().constData(), &stData) == 0);
+        REQUIRE((stData.st_mode & 0777) == 0640);
+
+        struct stat stState {};
+        REQUIRE(::stat(store.stateFilePath().toLocal8Bit().constData(), &stState) == 0);
+        REQUIRE((stState.st_mode & 0777) == 0640);
+        std::cout << "  [PASS] data.json and state.json created with mode 0640." << std::endl;
+    }
+
+    // Test 8: Oversized data.json (> 1 MiB) rejected cleanly without OOM and preserved
+    {
+        const QString rejectedPath = store.dataFilePath() + QStringLiteral(".rejected");
+        QFile::remove(rejectedPath);
+
+        QFile oversized(store.dataFilePath());
+        REQUIRE(oversized.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray payload((1024 * 1024) + 64, 'a');
+        REQUIRE(oversized.write(payload) == payload.size());
+        oversized.close();
+
+        QJsonObject out;
+        REQUIRE(!store.loadExisting(out, &err));
+        REQUIRE(err.contains(QStringLiteral("1048576")) || err.contains(QStringLiteral("exceeds")));
+        REQUIRE(QFile::exists(rejectedPath));
+        std::cout << "  [PASS] Oversized data.json (> 1 MiB) rejected cleanly and preserved." << std::endl;
+    }
 
     std::cout << "[TEST] All real AtomicStateStore unit tests PASSED!" << std::endl;
     return 0;

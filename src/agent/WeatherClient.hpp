@@ -21,6 +21,7 @@ struct WeatherData
     QString updatedAt;
     bool valid = false;
 
+    bool isStale(qint64 maxAgeSec = 7200) const;
     QJsonObject toJson() const;
 };
 
@@ -40,6 +41,9 @@ public:
     void stop();
     const WeatherData &latestWeather() const;
 
+    static WeatherData parseOpenMeteoResponse(const QByteArray &payload, bool *ok);
+    static int computeNextBackoffMs(int currentBackoffMs, double jitterFactor);
+
 signals:
     void weatherUpdated(const WeatherData &data);
     void fetchFailed(const QString &reason);
@@ -51,7 +55,6 @@ private slots:
 private:
     void scheduleNextFetch(int delayMs);
     void handleFailure(const QString &reason);
-    static WeatherData parseOpenMeteoResponse(const QByteArray &payload, bool *ok);
 
     QNetworkAccessManager m_networkManager;
     QTimer m_timer;

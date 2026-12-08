@@ -1,6 +1,8 @@
 #ifndef MFDS_COMMON_SYSTEMD_NOTIFIER_HPP
 #define MFDS_COMMON_SYSTEMD_NOTIFIER_HPP
 
+#include "SdNotify.hpp"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
