@@ -6,20 +6,26 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171d
 
 inherit module
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
-
 MFDS_REPO_DIR ?= "${TOPDIR}/.."
 
-SRC_URI = "file://99-mfds-ctrl.rules"
+FILESEXTRAPATHS:prepend := "${THISDIR}/files:${MFDS_REPO_DIR}/src/driver:"
+
+SRC_URI = " \
+    file://mfds_ctrl.c \
+    file://Makefile \
+    file://99-mfds-ctrl.rules \
+"
 
 S = "${WORKDIR}/src"
 
 EXTRA_OEMAKE += "KERNEL_SRC=${STAGING_KERNEL_DIR}"
 
 do_configure:append() {
-    install -d ${S}
-    install -m 0644 ${MFDS_REPO_DIR}/src/driver/mfds_ctrl.c ${S}/mfds_ctrl.c
-    install -m 0644 ${MFDS_REPO_DIR}/src/driver/Makefile ${S}/Makefile
+    if [ "${S}" = "${WORKDIR}/src" ]; then
+        install -d ${S}
+        install -m 0644 ${WORKDIR}/mfds_ctrl.c ${S}/mfds_ctrl.c
+        install -m 0644 ${WORKDIR}/Makefile ${S}/Makefile
+    fi
 }
 
 do_compile() {

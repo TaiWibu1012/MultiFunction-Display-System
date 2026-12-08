@@ -25,11 +25,14 @@
 #include <linux/device.h>
 #include <linux/mutex.h>
 #include <linux/jiffies.h>
+#include <linux/timekeeping.h>
+#include <linux/workqueue.h>
 #include <linux/thermal.h>
 #include <linux/kstrtox.h>
 #include <linux/version.h>
 
 #define DRIVER_NAME "mfds_ctrl"
+#define BTN_SETTLE_DELAY_MS 25
 #define DEBOUNCE_DELAY_MS 250
 
 struct mfds_kiosk_dev {
@@ -38,44 +41,45 @@ struct mfds_kiosk_dev {
 	struct gpio_desc *led_gpiod;
 	int btn_irq;
 	struct mutex lock;
+	struct delayed_work btn_work;
 	unsigned int button_count;
 	bool screen_active;
 	bool led_state;
-	unsigned long last_irq_jiffies;
+	bool removing;
+	u64 last_btn_ns;
 	u64 last_heartbeat;
 	struct thermal_zone_device *tz_dev;
 };
 
-/* Top-half Interrupt Service Routine (Interrupt Context) */
-static irqreturn_t mfds_btn_isr(int irq, void *dev_id)
+/* Delayed Work Handler (Process Context after 25ms contact settle) */
+static void mfds_btn_work_fn(struct work_struct *work)
 {
-	/* Return IRQ_WAKE_THREAD to safely handle work in process context */
-	return IRQ_WAKE_THREAD;
-}
-
-/* Bottom-half Threaded Handler (Process Context) */
-static irqreturn_t mfds_btn_thread_fn(int irq, void *dev_id)
-{
-	struct mfds_kiosk_dev *mdev = dev_id;
-	unsigned long now = jiffies;
+	struct mfds_kiosk_dev *mdev = container_of(work, struct mfds_kiosk_dev, btn_work.work);
+	u64 now_ns = ktime_get_boottime_ns();
 	unsigned int btn_count;
 	bool active;
 
 	mutex_lock(&mdev->lock);
 
-	/* Software debouncing */
-	if (time_before(now, mdev->last_irq_jiffies + msecs_to_jiffies(DEBOUNCE_DELAY_MS))) {
+	if (mdev->removing) {
 		mutex_unlock(&mdev->lock);
-		return IRQ_HANDLED;
+		return;
 	}
 
-	/* Verify button is actually pressed (ignore release bounce) */
-	if (mdev->btn_gpiod && gpiod_get_value_cansleep(mdev->btn_gpiod) <= 0) {
+	/* Verify button is actually pressed after settle delay (ignore release bounce) */
+	if (!mdev->btn_gpiod || gpiod_get_value_cansleep(mdev->btn_gpiod) <= 0) {
 		mutex_unlock(&mdev->lock);
-		return IRQ_HANDLED;
+		return;
 	}
 
-	mdev->last_irq_jiffies = now;
+	/* Software debouncing via monotonic boottime nanoseconds */
+	if (mdev->last_btn_ns != 0 &&
+	    (now_ns - mdev->last_btn_ns) < ((u64)DEBOUNCE_DELAY_MS * NSEC_PER_MSEC)) {
+		mutex_unlock(&mdev->lock);
+		return;
+	}
+
+	mdev->last_btn_ns = now_ns;
 
 	/* Register button event */
 	mdev->button_count++;
@@ -99,6 +103,16 @@ static irqreturn_t mfds_btn_thread_fn(int irq, void *dev_id)
 	sysfs_notify(&mdev->dev->kobj, NULL, "screen_power");
 	sysfs_notify(&mdev->dev->kobj, NULL, "button_count");
 	sysfs_notify(&mdev->dev->kobj, NULL, "led_state");
+}
+
+/* Top-half Interrupt Service Routine (Non-blocking Interrupt Context) */
+static irqreturn_t mfds_btn_isr(int irq, void *dev_id)
+{
+	struct mfds_kiosk_dev *mdev = dev_id;
+
+	if (!READ_ONCE(mdev->removing))
+		mod_delayed_work(system_wq, &mdev->btn_work,
+				 msecs_to_jiffies(BTN_SETTLE_DELAY_MS));
 
 	return IRQ_HANDLED;
 }
@@ -190,18 +204,50 @@ static ssize_t led_state_store(struct device *dev, struct device_attribute *attr
 }
 static DEVICE_ATTR_RW(led_state);
 
+static struct thermal_zone_device *mfds_get_thermal_zone_locked(struct mfds_kiosk_dev *mdev)
+{
+	struct thermal_zone_device *tz;
+
+	if (!IS_ERR_OR_NULL(mdev->tz_dev))
+		return mdev->tz_dev;
+
+	tz = thermal_zone_get_zone_by_name("cpu-thermal");
+	if (IS_ERR_OR_NULL(tz))
+		tz = thermal_zone_get_zone_by_name("bcm2711_thermal");
+
+	if (!IS_ERR_OR_NULL(tz)) {
+		mdev->tz_dev = tz;
+		return mdev->tz_dev;
+	}
+
+	mdev->tz_dev = NULL;
+	return NULL;
+}
+
 static ssize_t temp_mc_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct mfds_kiosk_dev *mdev = dev_get_drvdata(dev);
+	struct thermal_zone_device *tz;
 	int temp = 0;
 	int ret;
 
-	if (!mdev->tz_dev || IS_ERR(mdev->tz_dev))
+	mutex_lock(&mdev->lock);
+	tz = mfds_get_thermal_zone_locked(mdev);
+	mutex_unlock(&mdev->lock);
+
+	if (!tz)
 		return -ENODATA;
 
-	ret = thermal_zone_get_temp(mdev->tz_dev, &temp);
-	if (ret)
+	ret = thermal_zone_get_temp(tz, &temp);
+	if (ret) {
+		if (ret == -ENODEV) {
+			mutex_lock(&mdev->lock);
+			if (mdev->tz_dev == tz)
+				mdev->tz_dev = NULL;
+			mutex_unlock(&mdev->lock);
+		}
 		return ret;
+	}
 
 	return sysfs_emit(buf, "%d\n", temp);
 }
@@ -210,16 +256,28 @@ static DEVICE_ATTR_RO(temp_mc);
 static ssize_t temp_c_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct mfds_kiosk_dev *mdev = dev_get_drvdata(dev);
+	struct thermal_zone_device *tz;
 	int temp = 0;
 	int abs_temp;
 	int ret;
 
-	if (!mdev->tz_dev || IS_ERR(mdev->tz_dev))
+	mutex_lock(&mdev->lock);
+	tz = mfds_get_thermal_zone_locked(mdev);
+	mutex_unlock(&mdev->lock);
+
+	if (!tz)
 		return -ENODATA;
 
-	ret = thermal_zone_get_temp(mdev->tz_dev, &temp);
-	if (ret)
+	ret = thermal_zone_get_temp(tz, &temp);
+	if (ret) {
+		if (ret == -ENODEV) {
+			mutex_lock(&mdev->lock);
+			if (mdev->tz_dev == tz)
+				mdev->tz_dev = NULL;
+			mutex_unlock(&mdev->lock);
+		}
 		return ret;
+	}
 
 	abs_temp = abs(temp);
 	return sysfs_emit(buf, "%s%d.%d C\n",
@@ -254,13 +312,14 @@ static ssize_t heartbeat_store(struct device *dev, struct device_attribute *attr
 	struct mfds_kiosk_dev *mdev = dev_get_drvdata(dev);
 	u64 hb;
 
+	if (count == 0)
+		return -EINVAL;
+
 	mutex_lock(&mdev->lock);
 	hb = get_jiffies_64();
 	mdev->last_heartbeat = hb;
 	mutex_unlock(&mdev->lock);
 
-	/* DEF-07: Telemetry notify and record userspace ping */
-	sysfs_notify(&dev->kobj, NULL, "heartbeat");
 	dev_dbg(dev, "Heartbeat ping received from userspace kiosk (jiffies=%llu)\n", hb);
 	return count;
 }
@@ -292,9 +351,11 @@ static int mfds_kiosk_probe(struct platform_device *pdev)
 
 	mdev->dev = dev;
 	mutex_init(&mdev->lock);
+	INIT_DELAYED_WORK(&mdev->btn_work, mfds_btn_work_fn);
+	mdev->removing = false;
 	mdev->screen_active = true;
 	mdev->led_state = true;
-	mdev->last_irq_jiffies = jiffies - msecs_to_jiffies(DEBOUNCE_DELAY_MS);
+	mdev->last_btn_ns = 0;
 	platform_set_drvdata(pdev, mdev);
 
 	/* Acquire optional GPIO descriptors from Device Tree */
@@ -308,7 +369,7 @@ static int mfds_kiosk_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(mdev->led_gpiod),
 				     "Failed to acquire LED GPIO\n");
 
-	/* Configure threaded interrupt if button GPIO is present */
+	/* Configure interrupt if button GPIO is present */
 	if (mdev->btn_gpiod) {
 		mdev->btn_irq = gpiod_to_irq(mdev->btn_gpiod);
 		if (mdev->btn_irq < 0)
@@ -319,54 +380,68 @@ static int mfds_kiosk_probe(struct platform_device *pdev)
 			unsigned int irq_flags = irq_get_trigger_type(mdev->btn_irq);
 
 			if (!irq_flags)
-				irq_flags = IRQF_TRIGGER_FALLING;
+				irq_flags = gpiod_is_active_low(mdev->btn_gpiod) ?
+					    IRQF_TRIGGER_FALLING : IRQF_TRIGGER_RISING;
 
-			ret = devm_request_threaded_irq(dev, mdev->btn_irq,
-							mfds_btn_isr,
-							mfds_btn_thread_fn,
-							irq_flags | IRQF_ONESHOT,
-							"mfds_button", mdev);
+			ret = devm_request_irq(dev, mdev->btn_irq,
+					       mfds_btn_isr,
+					       irq_flags,
+					       "mfds_button", mdev);
 			if (ret)
 				return dev_err_probe(dev, ret,
-						     "Failed to register threaded IRQ %d\n",
+						     "Failed to register IRQ %d\n",
 						     mdev->btn_irq);
 		}
 	}
 
 	mdev->last_heartbeat = get_jiffies_64();
 
-	/* Locate BCM2711 SoC thermal zone */
-	mdev->tz_dev = thermal_zone_get_zone_by_name("cpu-thermal");
-	if (!mdev->tz_dev || IS_ERR(mdev->tz_dev))
-		mdev->tz_dev = thermal_zone_get_zone_by_name("bcm2711_thermal");
+	/* Locate BCM2711 SoC thermal zone lazily (never fail probe if unavailable) */
+	mutex_lock(&mdev->lock);
+	mfds_get_thermal_zone_locked(mdev);
+	mutex_unlock(&mdev->lock);
 
 	dev_info(dev, "MFDS Kiosk Platform Controller initialized (IRQ=%d, LED=%s, Thermal=%s)\n",
 		 mdev->btn_irq,
 		 mdev->led_gpiod ? "GPIO" : "Virtual",
-		 (mdev->tz_dev && !IS_ERR(mdev->tz_dev)) ? "Active" : "Unavailable");
+		 !IS_ERR_OR_NULL(mdev->tz_dev) ? "Active" : "Deferred");
 
 	return 0;
+}
+
+static void mfds_kiosk_cleanup(struct platform_device *pdev)
+{
+	struct mfds_kiosk_dev *mdev = platform_get_drvdata(pdev);
+
+	if (!mdev)
+		return;
+
+	mutex_lock(&mdev->lock);
+	WRITE_ONCE(mdev->removing, true);
+	mutex_unlock(&mdev->lock);
+
+	if (mdev->btn_irq > 0)
+		disable_irq(mdev->btn_irq);
+
+	cancel_delayed_work_sync(&mdev->btn_work);
+
+	mutex_lock(&mdev->lock);
+	if (mdev->led_gpiod)
+		gpiod_set_value_cansleep(mdev->led_gpiod, 0);
+	mutex_unlock(&mdev->lock);
+
+	dev_info(&pdev->dev, "MFDS Kiosk Platform Controller unloaded\n");
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
 static void mfds_kiosk_remove(struct platform_device *pdev)
 {
-	struct mfds_kiosk_dev *mdev = platform_get_drvdata(pdev);
-
-	if (mdev && mdev->led_gpiod)
-		gpiod_set_value_cansleep(mdev->led_gpiod, 0);
-
-	dev_info(&pdev->dev, "MFDS Kiosk Platform Controller unloaded\n");
+	mfds_kiosk_cleanup(pdev);
 }
 #else
 static int mfds_kiosk_remove(struct platform_device *pdev)
 {
-	struct mfds_kiosk_dev *mdev = platform_get_drvdata(pdev);
-
-	if (mdev && mdev->led_gpiod)
-		gpiod_set_value_cansleep(mdev->led_gpiod, 0);
-
-	dev_info(&pdev->dev, "MFDS Kiosk Platform Controller unloaded\n");
+	mfds_kiosk_cleanup(pdev);
 	return 0;
 }
 #endif

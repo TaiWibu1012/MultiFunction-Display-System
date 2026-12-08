@@ -4,19 +4,30 @@
 / {
     compatible = "brcm,bcm2835", "brcm,bcm2711";
 
-    /* Fragment 0: Pinmux configuration for MFDS Kiosk Button and LED */
+    /*
+     * Fragment 0: Pinmux configuration for MFDS Kiosk Button and LED.
+     * Raw integer literals are used so standalone `dtc -@ -I dts -O dtb`
+     * compiles without requiring kernel header include paths:
+     *   - brcm,function: 0 = GPIO_FSEL_INPUT (IN), 1 = GPIO_FSEL_OUTPUT (OUT)
+     *   - brcm,pull:     0 = BCM2835_PUD_OFF (NONE), 1 = DOWN, 2 = BCM2835_PUD_UP (UP)
+     */
     fragment@0 {
         target = <&gpio>;
         __overlay__ {
             mfds_pins: mfds_pins {
                 brcm,pins = <17 27>;
-                brcm,function = <0 1>; /* GPIO 17: Input (0), GPIO 27: Output (1) */
-                brcm,pull = <2 0>;     /* GPIO 17: Pull-Up (2), GPIO 27: None (0) */
+                brcm,function = <0 1>; /* GPIO 17: 0=IN, GPIO 27: 1=OUT */
+                brcm,pull = <2 0>;     /* GPIO 17: 2=UP, GPIO 27: 0=NONE */
             };
         };
     };
 
-    /* Fragment 1: Instantiate MFDS Kiosk Controller Platform Device */
+    /*
+     * Fragment 1: Instantiate MFDS Kiosk Controller Platform Device.
+     * GPIO consumer specifier flags (3rd cell):
+     *   - 0 = GPIO_ACTIVE_HIGH
+     *   - 1 = GPIO_ACTIVE_LOW
+     */
     fragment@1 {
         target-path = "/";
         __overlay__ {
@@ -25,8 +36,8 @@
                 label = "MFDS Kiosk Hardware Controller";
                 pinctrl-names = "default";
                 pinctrl-0 = <&mfds_pins>;
-                button-gpios = <&gpio 17 1>; /* Active Low */
-                led-gpios = <&gpio 27 0>;    /* Active High */
+                button-gpios = <&gpio 17 1>; /* 1 = GPIO_ACTIVE_LOW */
+                led-gpios = <&gpio 27 0>;    /* 0 = GPIO_ACTIVE_HIGH */
                 status = "okay";
             };
         };
